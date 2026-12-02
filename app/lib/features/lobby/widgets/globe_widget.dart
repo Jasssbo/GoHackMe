@@ -1,8 +1,12 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/lifecycle/app_lifecycle_provider.dart';
+import '../../../core/performance/performance_provider.dart';
 import 'coastline_data.dart';
 
 // ── Data model ────────────────────────────────────────────────────────────
@@ -33,7 +37,7 @@ class LobbyMarker {
 ///
 /// Users can drag to rotate and scroll/pinch to zoom.
 /// Tapping a marker fires [onMarkerTap].
-class GlobeWidget extends StatefulWidget {
+class GlobeWidget extends ConsumerStatefulWidget {
   final List<LobbyMarker> lobbies;
   final void Function(LobbyMarker)? onMarkerTap;
 
@@ -44,10 +48,10 @@ class GlobeWidget extends StatefulWidget {
   });
 
   @override
-  State<GlobeWidget> createState() => _GlobeWidgetState();
+  ConsumerState<GlobeWidget> createState() => _GlobeWidgetState();
 }
 
-class _GlobeWidgetState extends State<GlobeWidget>
+class _GlobeWidgetState extends ConsumerState<GlobeWidget>
     with SingleTickerProviderStateMixin {
   double _yaw = 0.25;
   double _pitch = 0.22;
@@ -62,10 +66,11 @@ class _GlobeWidgetState extends State<GlobeWidget>
   // Tap detection state.
   DateTime? _tapStartTime;
   bool _gestureWasDrag = false;
+  bool _tickersEnabledInTree = true;
 
   late final AnimationController _ticker;
 
-  // Projected lobby positions for hit-testing — updated each paint.
+  // Projected lobby positions for hit-testing — updated when camera/lobbies/size change.
   final _projected = <(LobbyMarker, Offset)>[];
 
   @override
@@ -74,14 +79,49 @@ class _GlobeWidgetState extends State<GlobeWidget>
     _ticker = AnimationController(
       vsync: this,
       duration: const Duration(seconds: 3),
-    )..repeat();
+      value: 0.25,
+    );
+    _syncTicker();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!TickerMode.valuesOf(context).enabled) {
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled != _tickersEnabledInTree) {
+      _tickersEnabledInTree = enabled;
+      _syncTicker();
+    }
+  }
+
+  @override
+  void didUpdateWidget(GlobeWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.lobbies.isEmpty != widget.lobbies.isEmpty) {
+      _syncTicker();
+    }
+  }
+
+  void _syncTicker({
+    PerformanceMode? perfMode,
+    AppLifecycleState? lifecycle,
+  }) {
+    final mode = perfMode ?? ref.read(performanceModeProvider);
+    final appState = lifecycle ?? ref.read(appLifecycleProvider);
+    final isBackgrounded = appState == AppLifecycleState.paused ||
+        appState == AppLifecycleState.inactive ||
+        appState == AppLifecycleState.detached;
+
+    // Note: when lobbies is empty, _GlobePainter does not use pulse at all,
+    // so pausing the ticker saves 60 FPS of full continent rasterization!
+    final shouldPause = mode == PerformanceMode.powerSave ||
+        isBackgrounded ||
+        !_tickersEnabledInTree ||
+        widget.lobbies.isEmpty;
+
+    if (shouldPause) {
       if (_ticker.isAnimating) _ticker.stop();
+      _ticker.value = 0.25;
     } else {
       if (!_ticker.isAnimating) _ticker.repeat();
     }
@@ -178,6 +218,14 @@ class _GlobeWidgetState extends State<GlobeWidget>
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(performanceModeProvider);
+    ref.listen<PerformanceMode>(performanceModeProvider, (_, next) {
+      _syncTicker(perfMode: next);
+    });
+    ref.listen<AppLifecycleState>(appLifecycleProvider, (_, next) {
+      _syncTicker(lifecycle: next);
+    });
+
     return Listener(
       // Desktop scroll wheel / trackpad zoom.
       onPointerSignal: (e) {
@@ -192,25 +240,23 @@ class _GlobeWidgetState extends State<GlobeWidget>
         onScaleStart:  _onScaleStart,
         onScaleUpdate: _onScaleUpdate,
         onScaleEnd:    _onScaleEnd,
-        child: AnimatedBuilder(
-          animation: _ticker,
-          builder: (context, _) {
-            return LayoutBuilder(builder: (ctx, constraints) {
-              final size = constraints.biggest;
-              _rebuildProjections(size);
-              return CustomPaint(
-                size: size,
-                painter: _GlobePainter(
-                  yaw: _yaw,
-                  pitch: _pitch,
-                  scale: _scale,
-                  lobbies: widget.lobbies,
-                  pulse: _ticker.value,
-                ),
-              );
-            });
-          },
-        ),
+        child: LayoutBuilder(builder: (ctx, constraints) {
+          final size = constraints.biggest;
+          _rebuildProjections(size);
+          return RepaintBoundary(
+            child: CustomPaint(
+              size: size,
+              painter: _GlobePainter(
+                repaint: _ticker,
+                yaw: _yaw,
+                pitch: _pitch,
+                scale: _scale,
+                lobbies: widget.lobbies,
+                pulseListenable: _ticker,
+              ),
+            ),
+          );
+        }),
       ),
     );
   }
@@ -219,29 +265,37 @@ class _GlobeWidgetState extends State<GlobeWidget>
 // ── Painter ───────────────────────────────────────────────────────────────
 
 class _GlobePainter extends CustomPainter {
-  final double yaw, pitch, scale, pulse;
+  final double yaw, pitch, scale;
   final List<LobbyMarker> lobbies;
+  final ValueListenable<double> pulseListenable;
 
-  const _GlobePainter({
+  _GlobePainter({
+    super.repaint,
     required this.yaw,
     required this.pitch,
     required this.scale,
     required this.lobbies,
-    required this.pulse,
+    required this.pulseListenable,
   });
+
+  double _cosYaw = 1.0;
+  double _sinYaw = 0.0;
+  double _cosPitch = 1.0;
+  double _sinPitch = 0.0;
 
   // ── Projection ─────────────────────────────────────────────────────────
 
   Offset? _proj(double lat, double lon, Offset c, double r) {
     final la = lat * math.pi / 180;
     final lo = lon * math.pi / 180;
-    final x0 = math.cos(la) * math.cos(lo);
+    final cosLa = math.cos(la);
+    final x0 = cosLa * math.cos(lo);
     final y0 = math.sin(la);
-    final z0 = math.cos(la) * math.sin(lo);
-    final x1 = x0 * math.cos(yaw) + z0 * math.sin(yaw);
-    final z1 = -x0 * math.sin(yaw) + z0 * math.cos(yaw);
-    final y2 = y0 * math.cos(pitch) - z1 * math.sin(pitch);
-    final z2 = y0 * math.sin(pitch) + z1 * math.cos(pitch);
+    final z0 = cosLa * math.sin(lo);
+    final x1 = x0 * _cosYaw + z0 * _sinYaw;
+    final z1 = -x0 * _sinYaw + z0 * _cosYaw;
+    final y2 = y0 * _cosPitch - z1 * _sinPitch;
+    final z2 = y0 * _sinPitch + z1 * _cosPitch;
     if (z2 < -0.05) return null;
     // Negate x1 so the globe is viewed from the outside (east → right).
     return Offset(c.dx - r * x1, c.dy - r * y2);
@@ -251,6 +305,11 @@ class _GlobePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    _cosYaw = math.cos(yaw);
+    _sinYaw = math.sin(yaw);
+    _cosPitch = math.cos(pitch);
+    _sinPitch = math.sin(pitch);
+
     final c = Offset(size.width / 2, size.height / 2);
     final r = math.min(size.width, size.height) / 2 * 0.85 * scale;
     _drawSphere(canvas, c, r);
@@ -262,12 +321,30 @@ class _GlobePainter extends CustomPainter {
   static Shader? _cachedSphereShader;
   static Offset _cachedSphereCenter = Offset.zero;
   static double _cachedSphereRadius = 0;
+  static final Path _sharedPath = Path();
   static final Paint _spherePaint = Paint();
   static final Paint _haloPaint = Paint()..color = const Color(0xFF00FF88).withValues(alpha: 0.03);
   static final Paint _edgeRingPaint = Paint()
     ..color = const Color(0xFF00FF88).withValues(alpha: 0.22)
     ..style = PaintingStyle.stroke
     ..strokeWidth = 0.8;
+  static final Paint _gridPaint = Paint()
+    ..color = const Color(0xFF00FFCC).withValues(alpha: 0.11)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.5;
+  static final Paint _continentPaint = Paint()
+    ..color = const Color(0xFF00FF88).withValues(alpha: 0.45)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.1
+    ..strokeJoin = StrokeJoin.round
+    ..strokeCap = StrokeCap.round;
+  static final Paint _markerRingPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.5;
+  static final Paint _markerGlowPaint = Paint()
+    ..color = const Color(0xFF8B5CF6).withValues(alpha: 0.35);
+  static final Paint _markerCorePaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.95);
 
   void _drawSphere(Canvas canvas, Offset c, double r) {
     // Ambient halo
@@ -291,23 +368,18 @@ class _GlobePainter extends CustomPainter {
   }
 
   void _drawGrid(Canvas canvas, Offset c, double r) {
-    final p = Paint()
-      ..color = const Color(0xFF00FFCC).withValues(alpha: 0.11)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.5;
-
     // Latitudes every 30°
     for (final lat in const [-60.0, -30.0, 0.0, 30.0, 60.0]) {
-      _strokeParallel(canvas, c, r, lat, p);
+      _strokeParallel(canvas, c, r, lat, _gridPaint);
     }
     // Longitudes every 30°
     for (var lo = -180; lo < 180; lo += 30) {
-      _strokeMeridian(canvas, c, r, lo.toDouble(), p);
+      _strokeMeridian(canvas, c, r, lo.toDouble(), _gridPaint);
     }
   }
 
   void _strokeParallel(Canvas canvas, Offset c, double r, double lat, Paint p) {
-    final path = Path();
+    _sharedPath.reset();
     var started = false;
     for (var lo = -180; lo <= 180; lo += 2) {
       final pt = _proj(lat, lo.toDouble(), c, r);
@@ -316,17 +388,17 @@ class _GlobePainter extends CustomPainter {
         continue;
       }
       if (!started) {
-        path.moveTo(pt.dx, pt.dy);
+        _sharedPath.moveTo(pt.dx, pt.dy);
         started = true;
       } else {
-        path.lineTo(pt.dx, pt.dy);
+        _sharedPath.lineTo(pt.dx, pt.dy);
       }
     }
-    canvas.drawPath(path, p);
+    canvas.drawPath(_sharedPath, p);
   }
 
   void _strokeMeridian(Canvas canvas, Offset c, double r, double lon, Paint p) {
-    final path = Path();
+    _sharedPath.reset();
     var started = false;
     for (var la = -90; la <= 90; la += 2) {
       final pt = _proj(la.toDouble(), lon, c, r);
@@ -335,25 +407,18 @@ class _GlobePainter extends CustomPainter {
         continue;
       }
       if (!started) {
-        path.moveTo(pt.dx, pt.dy);
+        _sharedPath.moveTo(pt.dx, pt.dy);
         started = true;
       } else {
-        path.lineTo(pt.dx, pt.dy);
+        _sharedPath.lineTo(pt.dx, pt.dy);
       }
     }
-    canvas.drawPath(path, p);
+    canvas.drawPath(_sharedPath, p);
   }
 
   void _drawContinents(Canvas canvas, Offset c, double r) {
-    final p = Paint()
-      ..color = const Color(0xFF00FF88).withValues(alpha: 0.45)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
-      ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round;
-
     for (final poly in _kContinentPolygons) {
-      final path = Path();
+      _sharedPath.reset();
       var started = false;
       for (final pt in poly) {
         final p2 = _proj(pt[0], pt[1], c, r);
@@ -362,44 +427,35 @@ class _GlobePainter extends CustomPainter {
           continue;
         }
         if (!started) {
-          path.moveTo(p2.dx, p2.dy);
+          _sharedPath.moveTo(p2.dx, p2.dy);
           started = true;
         } else {
-          path.lineTo(p2.dx, p2.dy);
+          _sharedPath.lineTo(p2.dx, p2.dy);
         }
       }
-      canvas.drawPath(path, p);
+      canvas.drawPath(_sharedPath, _continentPaint);
     }
   }
 
   void _drawLobbies(Canvas canvas, Offset c, double r) {
-    final pulseSin = math.sin(pulse * math.pi * 2) * 0.5 + 0.5;
+    if (lobbies.isEmpty) return;
+    final pulseSin = math.sin(pulseListenable.value * math.pi * 2) * 0.5 + 0.5;
+    _markerRingPaint.color =
+        const Color(0xFF8B5CF6).withValues(alpha: 0.22 + 0.18 * pulseSin);
+    final ringRadius = 5.0 + pulseSin * 6.0;
 
     for (final lobby in lobbies) {
       final pt = _proj(lobby.lat, lobby.lon, c, r);
       if (pt == null) continue;
 
       // Outer pulse ring
-      canvas.drawCircle(
-          pt,
-          5.0 + pulseSin * 6.0,
-          Paint()
-            ..color = const Color(0xFF8B5CF6)
-                .withValues(alpha: 0.22 + 0.18 * pulseSin)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.5);
+      canvas.drawCircle(pt, ringRadius, _markerRingPaint);
 
       // Glow
-      canvas.drawCircle(
-          pt,
-          6.0,
-          Paint()..color = const Color(0xFF8B5CF6).withValues(alpha: 0.35));
+      canvas.drawCircle(pt, 6.0, _markerGlowPaint);
 
       // Core dot
-      canvas.drawCircle(
-          pt,
-          3.5,
-          Paint()..color = Colors.white.withValues(alpha: 0.95));
+      canvas.drawCircle(pt, 3.5, _markerCorePaint);
     }
   }
 
@@ -408,7 +464,7 @@ class _GlobePainter extends CustomPainter {
       o.yaw != yaw ||
       o.pitch != pitch ||
       o.scale != scale ||
-      o.pulse != pulse ||
+      o.pulseListenable != pulseListenable ||
       o.lobbies != lobbies;
 }
 

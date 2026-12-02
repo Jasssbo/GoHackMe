@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_engine/go_engine.dart';
 
+import '../../../core/lifecycle/app_lifecycle_provider.dart';
 import '../../../core/performance/performance_provider.dart';
 import 'board_painter.dart';
 
@@ -51,13 +52,15 @@ class BoardWidget extends ConsumerStatefulWidget {
 class _BoardWidgetState extends ConsumerState<BoardWidget>
     with TickerProviderStateMixin {
   // ── Animation ─────────────────────────────────────────────────────────────
-  late final AnimationController _pulseCtrl;
-  late final AnimationController _packetCtrl;  // data packet travel
-  late final AnimationController _flickerCtrl; // CRT flicker
-  late final AnimationController _turnCtrl;    // active-player turn blink
-  double _flickerAlpha = 0.0;
-  // Pending flicker delay — stored so it can be canceled in dispose().
+  late final AnimationController _pulseCtrl; // star-point hub pulse
+  late final AnimationController _turnCtrl;  // active-player turn blink
+  final ValueNotifier<double> _flickerAlpha = ValueNotifier<double>(0.0);
+  late final Listenable _repaintListenable;
+
+  // Pending CRT flicker delay / reset timer — canceled in dispose() and powerSave.
   Timer? _flickerTimer;
+  final _rng = math.Random();
+  bool _tickersEnabledInTree = true;
 
   // ── View state ────────────────────────────────────────────────────────────
   double _azimuth   = math.pi / 4;     // 45° — classic isometric
@@ -90,28 +93,33 @@ class _BoardWidgetState extends ConsumerState<BoardWidget>
     _pulseCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1800),
+      value: 0.5,
     );
-
-    // Packets travel across the network every ~4 s
-    _packetCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 4200),
-    );
-
-    // Occasional low-frequency CRT flicker
-    _flickerCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 80),
-    );
-    _scheduleFlicker();
 
     // Gentle turn-indicator blink (slow, not jarring)
     _turnCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1400),
+      value: 0.65,
     );
 
+    _repaintListenable = Listenable.merge([
+      _pulseCtrl,
+      _turnCtrl,
+      _flickerAlpha,
+    ]);
+
     _manageTickers();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled != _tickersEnabledInTree) {
+      _tickersEnabledInTree = enabled;
+      _manageTickers();
+    }
   }
 
   @override
@@ -123,33 +131,56 @@ class _BoardWidgetState extends ConsumerState<BoardWidget>
     }
   }
 
-  void _manageTickers() {
-    final perfMode = ref.read(performanceModeProvider);
-    final isFinishedOrScoring = widget.scoringTerritory != null;
-    final isPowerSave = perfMode == PerformanceMode.powerSave;
+  bool _shouldPauseAnimations({
+    PerformanceMode? perfMode,
+    AppLifecycleState? lifecycle,
+  }) {
+    final mode = perfMode ?? ref.read(performanceModeProvider);
+    final appState = lifecycle ?? ref.read(appLifecycleProvider);
+    final isBackgrounded = appState == AppLifecycleState.paused ||
+        appState == AppLifecycleState.inactive ||
+        appState == AppLifecycleState.detached;
+    return widget.scoringTerritory != null ||
+        mode == PerformanceMode.powerSave ||
+        isBackgrounded ||
+        !_tickersEnabledInTree;
+  }
 
-    if (isFinishedOrScoring || isPowerSave) {
+  void _manageTickers({
+    PerformanceMode? perfMode,
+    AppLifecycleState? lifecycle,
+  }) {
+    if (_shouldPauseAnimations(perfMode: perfMode, lifecycle: lifecycle)) {
       if (_turnCtrl.isAnimating) _turnCtrl.stop();
       if (_pulseCtrl.isAnimating) _pulseCtrl.stop();
-      if (_packetCtrl.isAnimating) _packetCtrl.stop();
+      _turnCtrl.value = 0.65;
+      _pulseCtrl.value = 0.5;
+      _flickerTimer?.cancel();
+      _flickerTimer = null;
+      if (_flickerAlpha.value != 0.0) {
+        _flickerAlpha.value = 0.0;
+      }
     } else {
       if (!_turnCtrl.isAnimating) _turnCtrl.repeat(reverse: true);
       if (!_pulseCtrl.isAnimating) _pulseCtrl.repeat(reverse: true);
-      if (!_packetCtrl.isAnimating) _packetCtrl.repeat();
+      if (_flickerTimer == null || !_flickerTimer!.isActive) {
+        _scheduleFlicker();
+      }
     }
   }
 
   void _scheduleFlicker() {
-    // Store the timer so dispose() can cancel it if the widget unmounts
-    // before the delay fires — avoids use-after-dispose on _flickerCtrl.
+    _flickerTimer?.cancel();
+    if (!mounted || _shouldPauseAnimations()) return;
+
     _flickerTimer = Timer(
-      Duration(milliseconds: 3000 + math.Random().nextInt(5000)),
+      Duration(milliseconds: 3000 + _rng.nextInt(5000)),
       () {
-        if (!mounted) return;
-        setState(() => _flickerAlpha = 0.6 + math.Random().nextDouble() * 0.4);
-        _flickerCtrl.forward(from: 0).then((_) {
+        if (!mounted || _shouldPauseAnimations()) return;
+        _flickerAlpha.value = 0.6 + _rng.nextDouble() * 0.4;
+        _flickerTimer = Timer(const Duration(milliseconds: 80), () {
           if (!mounted) return;
-          setState(() => _flickerAlpha = 0.0);
+          _flickerAlpha.value = 0.0;
           _scheduleFlicker();
         });
       },
@@ -158,11 +189,10 @@ class _BoardWidgetState extends ConsumerState<BoardWidget>
 
   @override
   void dispose() {
-    _flickerTimer?.cancel(); // stop any pending delay before disposing the controller
+    _flickerTimer?.cancel();
     _pulseCtrl.dispose();
-    _packetCtrl.dispose();
-    _flickerCtrl.dispose();
     _turnCtrl.dispose();
+    _flickerAlpha.dispose();
     super.dispose();
   }
 
@@ -232,6 +262,14 @@ class _BoardWidgetState extends ConsumerState<BoardWidget>
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(performanceModeProvider);
+    ref.listen<PerformanceMode>(performanceModeProvider, (_, next) {
+      _manageTickers(perfMode: next);
+    });
+    ref.listen<AppLifecycleState>(appLifecycleProvider, (_, next) {
+      _manageTickers(lifecycle: next);
+    });
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final w = constraints.maxWidth;
@@ -251,34 +289,32 @@ class _BoardWidgetState extends ConsumerState<BoardWidget>
             onScaleStart:  _onScaleStart,
             onScaleUpdate: _onScaleUpdate,
             onScaleEnd:    _onScaleEnd,
-            child: AnimatedBuilder(
-            animation: Listenable.merge([_pulseCtrl, _packetCtrl, _flickerCtrl, _turnCtrl]),
-            builder: (_, __) => RepaintBoundary(
+            child: RepaintBoundary(
               child: Semantics(
                 container: true,
                 label: 'Go Board ${widget.boardSize}x${widget.boardSize}. Active turn: ${widget.activePlayerColor?.name ?? "neutral"}. Double tap to place stone.',
                 child: CustomPaint(
                   size: _canvasSize,
                   painter: BoardPainter(
-                    board:             widget.board,
-                    boardSize:         widget.boardSize,
-                    lastPlaced:        widget.lastPlaced,
-                    starPulse:         _pulseCtrl.value,
-                    packetPhase:       _packetCtrl.value,
-                    flickerAlpha:      _flickerAlpha,
-                    azimuth:           _azimuth,
-                    elevation:         _elevation,
-                    zoom:              _zoom,
-                    activePlayerColor: widget.activePlayerColor,
-                    activePulse:       _turnCtrl.value,
-                    scoringTerritory:  widget.scoringTerritory,
+                    repaint:                _repaintListenable,
+                    board:                  widget.board,
+                    boardSize:              widget.boardSize,
+                    lastPlaced:             widget.lastPlaced,
+                    starPulseListenable:    _pulseCtrl,
+                    activePulseListenable:  _turnCtrl,
+                    flickerAlphaListenable: _flickerAlpha,
+                    azimuth:                _azimuth,
+                    elevation:              _elevation,
+                    zoom:                   _zoom,
+                    activePlayerColor:      widget.activePlayerColor,
+                    scoringTerritory:       widget.scoringTerritory,
                   ),
                 ),
               ),
             ),
           ),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 }

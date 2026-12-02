@@ -148,7 +148,6 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
 
   Widget _buildSolo(BuildContext context) {
     final gameState = ref.watch(localGameProvider);
-    final logLines = ref.watch(localGameLogProvider);
     final notifier = ref.read(localGameProvider.notifier);
 
     return Scaffold(
@@ -168,7 +167,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
                     localPlayerId: notifier.humanId,
                     statusLabel: 'CLOSED::CIRCUIT',
                     attackBurst: _attackGlitch,
-                    logLines: logLines,
+                    logLinesProvider: localGameLogProvider,
                     lastPlaced: _lastPlaced,
                     onExit: () {
                       ref.read(localGameLogProvider.notifier).clear();
@@ -194,7 +193,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
   // ── Wired build ───────────────────────────────────────────────────────────
 
   Widget _buildWired(BuildContext context) {
-    final ws = ref.watch(wiredGameProvider);
+    final ws = ref.watch(wiredGameCoreProvider);
 
     // Send restoreGame as soon as we are in waiting phase.
     if (ws.status == WiredStatus.waiting && !_restoreSent) {
@@ -235,7 +234,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
           localPlayerId: ws.localPlayerId,
           statusLabel: 'THE_WIRED:${ws.roomCode}',
           attackBurst: _attackGlitch,
-          logLines: ws.logLines,
+          logLinesProvider: wiredGameLogProvider,
           lastPlaced: _lastPlaced,
           serverTurnStartedAt: ws.serverTurnStartedAt,
           onExit: () {
@@ -279,7 +278,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
   // ── LAN build ─────────────────────────────────────────────────────────────
 
   Widget _buildLan(BuildContext context) {
-    final ls = ref.watch(lanGameProvider);
+    final ls = ref.watch(lanGameCoreProvider);
 
     // Send restoreGame as soon as we are in waiting phase.
     if (ls.status == LanGameStatus.waiting && !_restoreSent) {
@@ -321,13 +320,15 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
         );
 
       case LanGameStatus.over:
-        return _ResumeGameOverPanel(
-          state: ls.gameState!,
-          logLines: ls.logLines,
-          onBack: () {
-            ref.read(lanGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+        return Consumer(
+          builder: (_, ref, __) => _ResumeGameOverPanel(
+            state: ls.gameState!,
+            logLines: ref.watch(lanGameLogProvider),
+            onBack: () {
+              ref.read(lanGameProvider.notifier).leave();
+              context.go(Routes.lobby);
+            },
+          ),
         );
 
       case LanGameStatus.playing:
@@ -337,7 +338,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
           localPlayerId: ls.localPlayerId,
           statusLabel: 'LAN:${ls.roomCode}',
           attackBurst: _attackGlitch,
-          logLines: ls.logLines,
+          logLinesProvider: lanGameLogProvider,
           lastPlaced: _lastPlaced,
           onExit: () {
             ref.read(lanGameProvider.notifier).leave();
@@ -456,10 +457,10 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
   @override
   Widget build(BuildContext context) {
     if (widget.mode == ResumeGameMode.wired) {
-      final ws = ref.watch(wiredGameProvider);
+      final ws = ref.watch(wiredGameCoreProvider);
       return _buildScaffold(_buildWiredBody(context, ws));
     } else {
-      final ls = ref.watch(lanGameProvider);
+      final ls = ref.watch(lanGameCoreProvider);
       return _buildScaffold(_buildLanBody(context, ls));
     }
   }
@@ -478,7 +479,7 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
       context,
       gameState: ws.gameState,
       localPlayerId: ws.localPlayerId,
-      logLines: ws.logLines,
+      logLinesProvider: wiredGameLogProvider,
       serverTurnStartedAt: ws.serverTurnStartedAt,
       isPlaying: ws.status == WiredStatus.playing,
       isOver: ws.status == WiredStatus.over,
@@ -506,7 +507,7 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
       context,
       gameState: ls.gameState,
       localPlayerId: ls.localPlayerId,
-      logLines: ls.logLines,
+      logLinesProvider: lanGameLogProvider,
       isPlaying: ls.status == LanGameStatus.playing,
       isOver: ls.status == LanGameStatus.over,
       isError: ls.status == LanGameStatus.error,
@@ -527,7 +528,7 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
     BuildContext context, {
     required GameState? gameState,
     required String localPlayerId,
-    required List<String> logLines,
+    required ProviderListenable<List<String>> logLinesProvider,
     required bool isPlaying,
     required bool isOver,
     required bool isError,
@@ -556,7 +557,7 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
         localPlayerId: localPlayerId,
         statusLabel: 'RESUME:${widget.roomCode}',
         attackBurst: _attackGlitch,
-        logLines: logLines,
+        logLinesProvider: logLinesProvider,
         lastPlaced: _lastPlaced,
         serverTurnStartedAt: serverTurnStartedAt,
         onExit: () => context.go(Routes.lobby),

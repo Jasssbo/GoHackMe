@@ -62,7 +62,6 @@ class _LocalGameScreenState extends ConsumerState<LocalGameScreen> {
   @override
   Widget build(BuildContext context) {
     final gameState = ref.watch(localGameProvider);
-    final logLines = ref.watch(localGameLogProvider);
     final notifier = ref.read(localGameProvider.notifier);
 
     return Scaffold(
@@ -73,17 +72,19 @@ class _LocalGameScreenState extends ConsumerState<LocalGameScreen> {
             ? const _InitScreen()
             : gameState.phase == GamePhase.finished ||
                     gameState.phase == GamePhase.scoring
-                ? _GameOverScreen(
-                    state: gameState,
-                    logLines: logLines,
-                    onRestart: () => _restart(context),
+                ? Consumer(
+                    builder: (_, ref, __) => _GameOverScreen(
+                      state: gameState,
+                      logLines: ref.watch(localGameLogProvider),
+                      onRestart: () => _restart(context),
+                    ),
                   )
                 : GameLayout(
                     state: gameState,
                     localPlayerId: notifier.humanId,
                     statusLabel: 'CLOSED::CIRCUIT',
                     attackBurst: _attackGlitch,
-                    logLines: logLines,
+                    logLinesProvider: localGameLogProvider,
                     lastPlaced: _lastPlaced,
                     onExit: () {
                       ref.read(localGameLogProvider.notifier).clear();

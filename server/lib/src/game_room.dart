@@ -37,6 +37,11 @@ class GameRoom {
   Timer? _turnTimer;
   DateTime? _turnStartedAt; // wall-clock time when the current turn began
   static const _kTurnTimeout = Duration(seconds: 15);
+  static const _kPsycheTurnTimeout = Duration(seconds: 5);
+
+  final Duration _turnTimeout;
+  final Duration _psycheTurnTimeout;
+  final Duration _reconnectGrace;
 
   // Configurable – host sets this when creating the room
   int maxPlayers;
@@ -52,7 +57,12 @@ class GameRoom {
     required this.boardSize,
     required this.onEmpty,
     this.maxPlayers = 2,
-  });
+    Duration turnTimeout = _kTurnTimeout,
+    Duration psycheTurnTimeout = _kPsycheTurnTimeout,
+    Duration reconnectGrace = _kReconnectGrace,
+  })  : _turnTimeout = turnTimeout,
+        _psycheTurnTimeout = psycheTurnTimeout,
+        _reconnectGrace = reconnectGrace;
 
   bool get isEmpty => _connections.isEmpty && _reconnectTimers.isEmpty;
   bool get isFull => _players.length >= maxPlayers;
@@ -82,11 +92,12 @@ class GameRoom {
       _reconnectTimers.remove(player.id);
       _connections[player.id] = channel;
       _log('room:$id', 'player RECONNECTED: ${player.id} (${player.displayName})');
-      // Immediately sync the returning player.
-      channel.sink.add(GameMessage(
-        type: MessageType.gameStateUpdate,
+      // Immediately sync the returning player (including current turn clock).
+      channel.sink.add(GameMessage.gameStateUpdate(
         roomId: id,
-        payload: {'state': _state!.toJson(), 'log': 'RECONNECTED'},
+        state: _state!,
+        logMessage: 'RECONNECTED',
+        turnStartedAt: _turnStartedAt,
       ).toJsonString());
       _broadcast(GameMessage(
         type: MessageType.playerJoined,
@@ -151,10 +162,10 @@ class GameRoom {
 
     // Mid-game disconnect: keep slot alive for the reconnect grace period.
     if (_state != null && _players.any((p) => p.id == playerId)) {
-      _log('room:$id', 'player DISCONNECTED (mid-game): $playerId — grace ${_kReconnectGrace.inSeconds}s');
+      _log('room:$id', 'player DISCONNECTED (mid-game): $playerId — grace ${_reconnectGrace.inSeconds}s');
       _disconnectedPlayerIds.add(playerId);
       _reconnectTimers[playerId]?.cancel();
-      _reconnectTimers[playerId] = Timer(_kReconnectGrace, () {
+      _reconnectTimers[playerId] = Timer(_reconnectGrace, () {
         _disconnectedPlayerIds.remove(playerId);
         _reconnectTimers.remove(playerId);
         _players.removeWhere((p) => p.id == playerId);
@@ -180,7 +191,7 @@ class GameRoom {
             currentPlayerIndex: newCurrentIdx,
           );
         }
-        _log('room:$id', 'player TIMED OUT after ${_kReconnectGrace.inSeconds}s: $playerId');
+        _log('room:$id', 'player TIMED OUT after ${_reconnectGrace.inSeconds}s: $playerId');
         _broadcast(GameMessage(
           type: MessageType.playerLeft,
           roomId: id,
@@ -297,13 +308,14 @@ class GameRoom {
 
     if (result is ActionSuccess) {
       _state = result.newState;
-      _broadcastState(logMessage: result.logMessage);
-
       if (GameEngine.isGameOver(_state!)) {
         _turnTimer?.cancel();
+        _turnStartedAt = null;
+        _broadcastState(logMessage: result.logMessage);
         _broadcastGameOver();
       } else {
         _resetTurnTimer();
+        _broadcastState(logMessage: result.logMessage);
       }
     } else if (result is ActionFailure) {
       _log('room:$id', 'action rejected: player=$verifiedPlayerId reason=${(result).reason}');
@@ -313,20 +325,24 @@ class GameRoom {
 
   // ── Internals ─────────────────────────────────────────────────────────────
 
-  /// Resets (or starts) the 15-second turn clock for the current player.
-  /// When it fires the server auto-acts on behalf of the inactive player.
+  /// Resets (or starts) the turn clock for the current player (15 s default,
+  /// 5 s when afflicted by [AttackType.psyche]).
+  /// When it fires the server auto-passes on behalf of the inactive player so
+  /// consecutive AFK timeouts still resolve cleanly into scoring.
   void _resetTurnTimer() {
     _turnTimer?.cancel();
     _turnStartedAt = DateTime.now().toUtc();
     if (_state == null || _state!.phase == GamePhase.scoring) return;
     final playerId = _state!.currentPlayerId;
-    _turnTimer = Timer(_kTurnTimeout, () {
+    final isPsyche = _state!.hasEffect(playerId, AttackType.psyche);
+    final timeout = isPsyche ? _psycheTurnTimeout : _turnTimeout;
+    _turnTimer = Timer(timeout, () {
       if (_state == null) return;
       if (_state!.currentPlayerId != playerId) return; // already advanced
-      _log('room:$id', 'TURN_TIMEOUT: auto-acting for player=$playerId phase=${_state!.phase.name}');
+      _log('room:$id', 'TURN_TIMEOUT (${timeout.inSeconds}s): auto-passing for player=$playerId phase=${_state!.phase.name}');
       final ActionResult result;
       if (_state!.phase == GamePhase.attack) {
-        result = GameEngine.endAttackPhase(_state!, playerId);
+        result = GameEngine.pass(_state!, playerId);
       } else {
         // hijackedVictimPlacement: auto-pass is not valid in this phase;
         // the turn timer cannot resolve it. Log and wait for the next tick.
@@ -336,11 +352,13 @@ class GameRoom {
       }
       if (result is ActionSuccess) {
         _state = result.newState;
-        _broadcastState(logMessage: 'TURN_TIMEOUT');
         if (GameEngine.isGameOver(_state!)) {
+          _turnTimer?.cancel();
+          _turnStartedAt = null;
           _broadcastGameOver();
           return;
         }
+        _broadcastState(logMessage: 'TURN_TIMEOUT');
         // If only one entity remains connected, award them the win.
         final activeCount = _players.length - _disconnectedPlayerIds.length;
         if (activeCount <= 1 && _players.length > 1) {
@@ -446,8 +464,8 @@ class GameRoom {
     );
 
     _log('room:$id', 'game RESTORED — ${newPlayers.length} players from save');
-    _broadcastState(logMessage: 'GAME_RESTORED');
     _resetTurnTimer();
+    _broadcastState(logMessage: 'GAME_RESTORED');
   }
 
   // ── Normal game start ─────────────────────────────────────────────────────
@@ -455,8 +473,8 @@ class GameRoom {
   void _startGame() {
     _state = GameState.newGame(players: _players, boardSize: boardSize);
     _log('room:$id', 'game STARTED — ${_players.length} players, ${boardSize}x$boardSize board');
-    _broadcastState(logMessage: 'GAME_START');
     _resetTurnTimer();
+    _broadcastState(logMessage: 'GAME_START');
   }
 
   void _broadcastState({String? logMessage}) {

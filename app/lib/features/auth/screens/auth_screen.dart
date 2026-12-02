@@ -9,6 +9,7 @@ import '../../../core/theme/cyberpunk_colors.dart';
 import '../../../services/audio_service.dart';
 import '../../../services/name_history_service.dart';
 import '../providers/auth_provider.dart';
+import '../utils/display_name_validator.dart';
 
 // ── Boot phase state machine ─────────────────────────────────────────────────
 
@@ -297,18 +298,20 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     }
     _prevText = value;
 
-    // Matches any code-point beyond Latin Extended-B (U+024F).
-    final hasNonClassic = RegExp(r'[^\u0000-\u024F]').hasMatch(value);
     setState(() {
-      _warningMsg = hasNonClassic
-          ? 'WARN: emoji / non-Latin chars detected — may not render correctly'
-          : null;
+      _warningMsg = DisplayNameValidator.liveWarning(value);
     });
   }
 
   Future<void> _enter() async {
     final name = _ctrl.text.trim();
     if (name.isEmpty || _phase == _BootPhase.connecting) return;
+
+    final validationError = DisplayNameValidator.validate(name);
+    if (validationError != null) {
+      setState(() => _warningMsg = validationError);
+      return;
+    }
 
     setState(() {
       _warningMsg = null;
@@ -601,7 +604,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 children: [
                   _SystemLabel('PROTOCOL_7  ·  THE WIRED'),
                   const Spacer(),
-                  _SystemLabel('v0.1.0-α'),
+                  _SystemLabel('v0.5.0-β'),
                 ],
               ),
             ],

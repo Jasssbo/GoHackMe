@@ -48,9 +48,7 @@ class _LobbyScreenState extends ConsumerState<LobbyScreen> {
         Navigator.of(context, rootNavigator: true).pop();
         context.push(Routes.solo, extra: {
           'boardSize': size,
-          'difficulty': difficulty == BotDifficulty.beginner
-              ? 'beginner'
-              : 'intermediate',
+          'difficulty': difficulty.name,
           'botCount': botCount,
         });
       },
@@ -615,6 +613,7 @@ class _SoloSetupDialogState extends State<_SoloSetupDialog> {
             segments: const [
               ButtonSegment(value: BotDifficulty.beginner, label: Text('LAYER_1')),
               ButtonSegment(value: BotDifficulty.intermediate, label: Text('LAYER_2')),
+              ButtonSegment(value: BotDifficulty.advanced, label: Text('LAYER_3')),
             ],
             selected: {_difficulty},
             onSelectionChanged: (s) => setState(() => _difficulty = s.first),

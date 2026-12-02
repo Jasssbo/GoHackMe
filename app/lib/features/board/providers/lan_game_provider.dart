@@ -299,3 +299,25 @@ class LanGameNotifier extends Notifier<LanGameState> {
 
 final lanGameProvider =
     NotifierProvider<LanGameNotifier, LanGameState>(LanGameNotifier.new);
+
+/// Isolated selector for LAN terminal log lines so HUD updates never rebuild
+/// the parent screen or 3D board subtree.
+final lanGameLogProvider = Provider<List<String>>(
+  (ref) => ref.watch(lanGameProvider.select((s) => s.logLines)),
+);
+
+/// Watches [lanGameProvider] while ignoring [LanGameState.logLines] updates.
+final lanGameCoreProvider = Provider<LanGameState>((ref) {
+  ref.watch(lanGameProvider.select((s) => (
+        s.status,
+        s.role,
+        s.gameState,
+        s.localPlayerId,
+        s.roomCode,
+        s.connectedPlayers,
+        s.maxPlayers,
+        s.errorMessage,
+      )));
+  return ref.read(lanGameProvider);
+});
+

@@ -2,116 +2,68 @@ name: Security
 
 on:
   push:
-    branches: [main]
+    branches: ["main"]
   pull_request:
-    branches: [main]
+    branches: ["main"]
   schedule:
     # Weekly scan every Monday at 06:00 UTC.
     - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
-  security-events: write
+
+concurrency:
+  group: security-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 jobs:
-  # ─── Static analysis ──────────────────────────────────────────────────────
-  static-analysis:
-    name: Static analysis
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-
-      - name: Get dependencies
-        run: |
-          (cd packages/go_engine && dart pub get)
-          (cd server && dart pub get)
-          (cd app && flutter pub get)
-
-      - name: Analyze engine
-        run: cd packages/go_engine && dart analyze --fatal-warnings
-
-      - name: Analyze server
-        run: cd server && dart analyze --fatal-warnings
-
-      - name: Analyze app
-        run: cd app && flutter analyze --fatal-warnings
-
-  # ─── Tests ────────────────────────────────────────────────────────────────
-  tests:
-    name: Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-
-      - name: Get dependencies
-        run: |
-          (cd packages/go_engine && dart pub get)
-          (cd server && dart pub get)
-          (cd app && flutter pub get)
-
-      - name: Engine tests
-        run: cd packages/go_engine && dart test
-
-      - name: Server tests
-        run: cd server && dart test
-
-      - name: App widget tests
-        run: cd app && flutter test
-
   # ─── Dependency vulnerability audit ───────────────────────────────────────
   dependency-audit:
-    name: Dependency audit
+    name: Dependency audit (OSV-Scanner)
     runs-on: ubuntu-latest
+    env:
+      OSV_SCANNER_VERSION: v2.3.3
     steps:
       - uses: actions/checkout@v4
 
-      # OSV-Scanner v2.x changed from a composite action to a reusable workflow,
-      # so `uses: google/osv-scanner-action@v2.x` fails with "runs: required".
-      # We install the binary directly instead — same scan, no action fragility.
-      - name: Install OSV-Scanner
+      - name: Install and verify OSV-Scanner
         run: |
-          curl -fsSL \
-            "https://github.com/google/osv-scanner/releases/latest/download/osv-scanner_linux_amd64" \
-            -o /usr/local/bin/osv-scanner
-          chmod +x /usr/local/bin/osv-scanner
+          BASE_URL="https://github.com/google/osv-scanner/releases/download/${OSV_SCANNER_VERSION}"
+          curl -fsSL "${BASE_URL}/osv-scanner_linux_amd64" -o osv-scanner_linux_amd64
+          curl -fsSL "${BASE_URL}/osv-scanner_SHA256SUMS" -o osv-scanner_SHA256SUMS
+          grep " osv-scanner_linux_amd64$" osv-scanner_SHA256SUMS | sha256sum -c -
+          sudo install -m 0755 osv-scanner_linux_amd64 /usr/local/bin/osv-scanner
+          rm -f osv-scanner_linux_amd64 osv-scanner_SHA256SUMS
 
-      - name: OSV-Scanner
-        # continue-on-error so an advisory never blocks the entire security
-        # workflow — the report is still surfaced as a warning annotation.
-        continue-on-error: true
+      - name: Scan pubspec lockfiles
         run: |
-          osv-scanner \
-            --lockfile=packages/go_engine/pubspec.lock \
-            --lockfile=server/pubspec.lock \
-            --lockfile=app/pubspec.lock
+          osv-scanner scan \
+            -L packages/go_engine/pubspec.lock \
+            -L server/pubspec.lock \
+            -L app/pubspec.lock
 
   # ─── Secret scanning ───────────────────────────────────────────────────────
   secret-scan:
-    name: Secret scanning
+    name: Secret scanning (TruffleHog)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: TruffleHog OSS
-        uses: trufflesecurity/trufflehog@main
+      - name: TruffleHog OSS (diff scan on PR / push)
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000')
+        uses: trufflesecurity/trufflehog@v3.90.0
         with:
           path: ./
-          # On push: compare against the commit before this push.
-          # On PR: compare against the PR base branch SHA.
-          # This avoids the "BASE and HEAD commits are the same" error that
-          # occurs when base is set to the branch name on a direct push.
-          base: ${{ github.event.before || github.event.pull_request.base.sha }}
+          base: ${{ github.event.pull_request.base.sha || github.event.before }}
           head: HEAD
+          extra_args: --only-verified
+
+      - name: TruffleHog OSS (full history scan on schedule / dispatch)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == '0000000000000000000000000000000000000000')
+        uses: trufflesecurity/trufflehog@v3.90.0
+        with:
+          path: ./
           extra_args: --only-verified

@@ -47,7 +47,7 @@ AttackType        — enum of all hacks (ddos, worm, patch, …).
 AttackCard        — static catalogue mapping each AttackType to subnet cost + UI label.
 AttackAction      — one attack submission: who attacked, who was targeted, where.
 ActiveEffect      — a running effect with a remaining-turns counter.
-GamePhase         — enum of turn phases (lobby → attack → placement → scoring → finished).
+GamePhase         — enum of turn phases (lobby → attack [or hijackedVictimPlacement] → scoring → finished).
 GameState         — the entire, serialisable game state (see §2.3).
 ```
 
@@ -66,8 +66,9 @@ GameState         — the entire, serialisable game state (see §2.3).
 | `patchShields` | `Map<playerId, int>`. Stacked firewall shields. |
 | `backdoorBy` | `Map<victimId, attackerId?>`. Tracks the BACKDOOR hijack state. |
 | `phase` | Current `GamePhase`. Controls what actions are legal right now. |
-| `activeEffects` | List of ticking `ActiveEffect` objects (DDOS, SPYWARE, etc.). |
-| `consecutivePasses` | Two consecutive passes = game over. |
+| `activeEffects` | List of ticking `ActiveEffect` objects (`ddos`, `backdoor`, `knightseye`, `psyche`, etc.). |
+| `consecutivePasses` | Consecutive passes across all players = transition to `scoring`. |
+| `sequenceId` | Monotonically increasing integer auto-incremented on every `ActionSuccess` for packet ordering validation. |
 
 **Key helper methods on `GameState`:**
 - `currentPlayerId` — shorthand for `players[currentPlayerIndex].id`.
@@ -79,10 +80,10 @@ GameState         — the entire, serialisable game state (see §2.3).
 
 ```
 GoRules         — pure Go: findGroup, libertiesOf, applyCapturesAfterPlacement, validatePlacement.
-Scorer          — area scoring (Chinese rules): areaScore, subnetsForPlacement.
+Scorer          — area scoring (Chinese rules): areaScore, territoryRegions, subnetsForPlacement.
 AttackSystem    — validateAttack, applyAttack, tickEffectsForPlayer.
 GameEngine      — the public API: placeStone, pass, endAttackPhase, launchAttack, skipDdosVictim.
-BotPlayer       — pickMove, pickAttack. Pure static functions; caller supplies Random.
+BotPlayer       — pickMove, pickAttack (beginner, intermediate, advanced). Pure static functions; caller supplies Random.
 ```
 
 **`GameEngine` is the only entry point for mutations.** You never call
@@ -209,9 +210,12 @@ before any request reaches the router:
   Returns HTTP 429 with a `Retry-After` header on breach. WebSocket upgrades are excluded
   (they have their own per-connection limits above).
 
-Geolocation (for the lobby globe pin) queries an external IP geolocation API over HTTPS.
-The server uses a proxy-aware IP resolution strategy to prevent clients from spoofing
-their geo-pin via forged forwarding headers.
+Node geolocation (for the lobby globe pin) uses **self-reported country nodes**
+with coarse jitter sent by the client in `joinRoom` — zero external IP
+geolocation APIs (`ipapi.co`, `ip-api.com`, etc.) are ever contacted. Proxy-aware
+IP extraction (`extractIp` in `geo_service.dart`) is used solely for per-IP HTTP
+rate limiting. Optional bearer-token auth for `GET /stats` is enabled via the
+`STATS_TOKEN` environment variable.
 
 **Host-only force-start:** `GameRoom.forceStart({required String requesterId})`
 checks that the caller is the room's host (the first player to join). Any guest

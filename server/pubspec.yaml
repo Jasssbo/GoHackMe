@@ -2,7 +2,7 @@ name: gohackme_server
 description: >-
   GoHackMe WebSocket game server. Runs the authoritative go_engine
   and broadcasts state to all connected players via shelf + WebSockets.
-version: 0.4.3
+version: 0.5.0
 publish_to: none
 license: MIT
 
@@ -16,9 +16,9 @@ dependencies:
   web_socket_channel: ^3.0.2
   go_engine:
     path: ../packages/go_engine
-  http: ^1.2.0
   crypto: ^3.0.6
 
 dev_dependencies:
+  http: ^1.2.0
   lints: ^6.0.0
   test: ^1.31.0

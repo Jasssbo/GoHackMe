@@ -11,13 +11,17 @@ import '../../../services/audio_service.dart';
 import 'board_widget.dart';
 import 'codex/attack_codex_dialog.dart';
 import 'layout/attack_deck_widget.dart';
+import 'layout/game_status_strip.dart';
+import 'layout/glowing_board_border.dart';
 import 'layout/terminal_hud_widget.dart';
+
+export 'layout/game_status_strip.dart' show GameStatusStrip, AsciiChip;
 
 // ── GameLayout ────────────────────────────────────────────────────────────
 
-/// Full game UI: board on top, terminal + attacks side-by-side on bottom.
+/// Full game UI: board and HUD/attacks (stacked in portrait, two-column in landscape).
 ///
-/// Used by both [GameScreen] (online) and [LocalGameScreen] (single-player).
+/// Used by [WiredGameScreen], [LanGameScreen], and [LocalGameScreen].
 /// Provide [logLines] from whichever provider the caller watches.
 class GameLayout extends ConsumerStatefulWidget {
   final GameState state;
@@ -27,6 +31,11 @@ class GameLayout extends ConsumerStatefulWidget {
   final String statusLabel;
 
   final List<String> logLines;
+
+  /// Optional scoped provider for terminal/chat log lines. When supplied, only
+  /// [TerminalHudWidget] watches log updates instead of rebuilding [GameLayout].
+  final ProviderListenable<List<String>>? logLinesProvider;
+
   final Position? lastPlaced;
   final void Function(Position) onPlace;
   final void Function(AttackAction) onAttack;
@@ -61,7 +70,8 @@ class GameLayout extends ConsumerStatefulWidget {
     required this.state,
     required this.localPlayerId,
     required this.statusLabel,
-    required this.logLines,
+    this.logLines = const [],
+    this.logLinesProvider,
     required this.lastPlaced,
     required this.onPlace,
     required this.onAttack,
@@ -434,21 +444,38 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
     ];
   }
 
+  Board? _cachedTerritoryBoard;
+  Map<Position, StoneColor>? _cachedTerritoryMap;
+
+  Map<Position, StoneColor>? _resolveScoringTerritory() {
+    if (widget.state.phase != GamePhase.scoring &&
+        widget.state.phase != GamePhase.finished) {
+      _cachedTerritoryBoard = null;
+      _cachedTerritoryMap = null;
+      return null;
+    }
+    if (!identical(_cachedTerritoryBoard, widget.state.board)) {
+      _cachedTerritoryBoard = widget.state.board;
+      _cachedTerritoryMap = Scorer.territoryRegions(widget.state.board);
+    }
+    return _cachedTerritoryMap;
+  }
+
   Widget _buildBoardWidget(bool isMyTurn) {
     final myColorEnum = widget.state.currentPlayerColor(widget.localPlayerId);
     Color turnColor;
     switch (myColorEnum) {
       case StoneColor.p1:
-        turnColor = CyberpunkColors.cyan;
+        turnColor = CyberpunkColors.signalP1;
         break;
       case StoneColor.p2:
-        turnColor = CyberpunkColors.magenta;
+        turnColor = CyberpunkColors.signalP2;
         break;
       case StoneColor.p3:
-        turnColor = CyberpunkColors.green;
+        turnColor = CyberpunkColors.signalP3;
         break;
       case StoneColor.p4:
-        turnColor = CyberpunkColors.amber;
+        turnColor = CyberpunkColors.signalP4;
         break;
     }
 
@@ -458,7 +485,7 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
         child: Padding(
           padding: const EdgeInsets.all(6),
           child: RepaintBoundary(
-            child: _GlowingBoardBorder(
+            child: GlowingBoardBorder(
               isMyTurn: isMyTurn,
               turnColor: turnColor,
               child: BoardWidget(
@@ -467,10 +494,7 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
                 lastPlaced: widget.lastPlaced,
                 activePlayerColor: widget.state.currentPlayerColor(
                     widget.state.currentPlayerId),
-                scoringTerritory: (widget.state.phase == GamePhase.scoring ||
-                        widget.state.phase == GamePhase.finished)
-                    ? Scorer.territoryRegions(widget.state.board)
-                    : null,
+                scoringTerritory: _resolveScoringTerritory(),
                 onTap: isMyTurn &&
                         (widget.state.phase == GamePhase.attack ||
                             widget.state.phase ==
@@ -542,6 +566,28 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
     );
   }
 
+  Widget _buildTerminalHud({bool fillWidth = false}) {
+    final provider = widget.logLinesProvider;
+    if (provider != null) {
+      return Consumer(
+        builder: (context, ref, _) => TerminalHudWidget(
+          state: widget.state,
+          localPlayerId: widget.localPlayerId,
+          logLines: ref.watch(provider),
+          onChatSend: widget.onChatSend,
+          fillWidth: fillWidth,
+        ),
+      );
+    }
+    return TerminalHudWidget(
+      state: widget.state,
+      localPlayerId: widget.localPlayerId,
+      logLines: widget.logLines,
+      onChatSend: widget.onChatSend,
+      fillWidth: fillWidth,
+    );
+  }
+
   Widget _buildPortraitBody(bool isMyTurn, bool inAttack, bool isPicking) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -561,12 +607,7 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
               ),
               Container(width: 1, color: const Color(0xFF0C1814)),
               RepaintBoundary(
-                child: TerminalHudWidget(
-                  state: widget.state,
-                  localPlayerId: widget.localPlayerId,
-                  logLines: widget.logLines,
-                  onChatSend: widget.onChatSend,
-                ),
+                child: _buildTerminalHud(),
               ),
             ],
           ),
@@ -605,340 +646,13 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
               Expanded(
                 flex: 2,
                 child: RepaintBoundary(
-                  child: TerminalHudWidget(
-                    state: widget.state,
-                    localPlayerId: widget.localPlayerId,
-                    logLines: widget.logLines,
-                    onChatSend: widget.onChatSend,
-                    fillWidth: true,
-                  ),
+                  child: _buildTerminalHud(fillWidth: true),
                 ),
               ),
             ],
           ),
         ),
       ],
-    );
-  }
-}
-
-// ── GameStatusStrip ───────────────────────────────────────────────────────
-
-class GameStatusStrip extends StatelessWidget {
-  final GameState state;
-  final String localPlayerId;
-  final VoidCallback? onPass;
-  final VoidCallback? onSave;
-  final VoidCallback? onExit;
-  final VoidCallback? onUndo;
-  final int turnSecondsLeft;
-
-  const GameStatusStrip({
-    super.key,
-    required this.state,
-    required this.localPlayerId,
-    this.onPass,
-    this.onSave,
-    this.onExit,
-    this.onUndo,
-    this.turnSecondsLeft = 15,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final isMyTurn = state.currentPlayerId == localPlayerId;
-    // The active playing phase is always `attack` (placement + optional attacks).
-    final canPass  = isMyTurn && state.phase == GamePhase.attack;
-    final isActive = state.phase != GamePhase.scoring;
-    final urgentSeconds = turnSecondsLeft <= 5;
-
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xFF040709),
-        border: Border(
-          bottom: BorderSide(color: Color(0xFF0D1A18), width: 1),
-        ),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-      child: Row(
-        children: [
-          if (canPass && onPass != null) ...[
-            _StripButton(
-              label: 'PASS',
-              color: CyberpunkColors.amber,
-              onTap: onPass!,
-            ),
-            const SizedBox(width: 8),
-          ],
-          if (isActive && onSave != null) ...[
-            _StripButton(
-              label: 'SAVE',
-              color: CyberpunkColors.green,
-              onTap: onSave!,
-            ),
-            const SizedBox(width: 8),
-          ],
-          if (onUndo != null) ...[
-            _StripButton(
-              label: 'UNDO',
-              color: CyberpunkColors.magenta,
-              onTap: onUndo!,
-            ),
-            const SizedBox(width: 8),
-          ],
-          Text(
-            isMyTurn
-                ? '◉ ${state.currentPlayer.displayName}'
-                : '○  SIGNAL WAIT',
-            style: TextStyle(
-              color: isMyTurn
-                  ? CyberpunkColors.cyan.withValues(alpha: 0.95)
-                  : CyberpunkColors.textSecondary.withValues(alpha: 0.75),
-              fontSize: 9.5,
-              letterSpacing: 1.2,
-              fontFamily: 'monospace',
-            ),
-          ),
-          const Spacer(),
-          // ── Move counter ─────────────────────────
-          Text(
-            'T:${state.turnNumber}',
-            style: TextStyle(
-              color: CyberpunkColors.cyanDim.withValues(alpha: 0.70),
-              fontSize: 9,
-              letterSpacing: 1,
-              fontFamily: 'monospace',
-            ),
-          ),
-          const SizedBox(width: 8),
-          // ── Turn countdown ───────────────────────
-          if (isActive)
-            Text(
-              '${turnSecondsLeft}s',
-              style: TextStyle(
-                color: urgentSeconds
-                    ? CyberpunkColors.magenta
-                    : Colors.white.withValues(alpha: 0.90),
-                fontSize: 9,
-                letterSpacing: 1,
-                fontFamily: 'monospace',
-                fontWeight: urgentSeconds ? FontWeight.bold : FontWeight.normal,
-              ),
-            ),
-          const SizedBox(width: 8),
-          if (onExit != null)
-            _StripButton(
-              label: 'EXIT',
-              color: Colors.white,
-              onTap: onExit!,
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-// ── AsciiChip ─────────────────────────────────────────────────────────────
-
-class AsciiChip extends StatelessWidget {
-  final String text;
-  final Color color;
-
-  const AsciiChip(this.text, {super.key, required this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      '[$text]',
-      style: TextStyle(
-        color: color,
-        fontSize: 10,
-        letterSpacing: 1.0,
-        fontFamily: 'monospace',
-      ),
-    );
-  }
-}
-
-// ── _StripButton ──────────────────────────────────────────────────────────
-
-/// Small tappable ASCII-styled button used in the status strip.
-class _StripButton extends StatelessWidget {
-  final String label;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _StripButton({
-    required this.label,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        decoration: BoxDecoration(
-          border: Border.all(color: color, width: 1),
-          color: color.withValues(alpha: 0.18),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: color,
-            fontSize: 9,
-            letterSpacing: 1.2,
-            fontFamily: 'monospace',
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ── _GlowingBoardBorder ───────────────────────────────────────────────────
-
-/// Animated border around the board widget that pulses with neon glow
-/// when [isMyTurn] is true.
-class _GlowingBoardBorder extends StatefulWidget {
-  final bool isMyTurn;
-  final Color turnColor;
-  final Widget child;
-
-  const _GlowingBoardBorder({
-    required this.isMyTurn,
-    required this.turnColor,
-    required this.child,
-  });
-
-  @override
-  State<_GlowingBoardBorder> createState() => _GlowingBoardBorderState();
-}
-
-class _GlowingBoardBorderState extends State<_GlowingBoardBorder>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulseCtrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _pulseCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    );
-    if (widget.isMyTurn) {
-      _pulseCtrl.repeat(reverse: true);
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant _GlowingBoardBorder oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.isMyTurn != oldWidget.isMyTurn) {
-      if (widget.isMyTurn) {
-        _pulseCtrl.repeat(reverse: true);
-      } else {
-        _pulseCtrl.stop();
-        _pulseCtrl.value = 0.0;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _pulseCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _pulseCtrl,
-      builder: (context, child) {
-        final pulse = _pulseCtrl.value;
-        final color = widget.turnColor;
-
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(
-              color: widget.isMyTurn
-                  ? color.withValues(alpha: 0.4 + 0.5 * pulse)
-                  : const Color(0xFF0D1A18),
-              width: widget.isMyTurn ? 2.0 : 1.0,
-            ),
-            boxShadow: widget.isMyTurn
-                ? [
-                    BoxShadow(
-                      color: color.withValues(alpha: 0.35 + 0.35 * pulse),
-                      blurRadius: 16 + 8 * pulse,
-                      spreadRadius: 2 + 2 * pulse,
-                    ),
-                    BoxShadow(
-                      color: color.withValues(alpha: 0.2 * pulse),
-                      blurRadius: 32,
-                      spreadRadius: 4,
-                    ),
-                  ]
-                : [],
-          ),
-          child: Stack(
-            children: [
-              widget.child,
-              if (widget.isMyTurn)
-                Positioned(
-                  top: 6,
-                  left: 8,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF030506).withValues(alpha: 0.85),
-                      border: Border.all(
-                        color: color.withValues(alpha: 0.6 + 0.4 * pulse),
-                        width: 1,
-                      ),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 5,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: color.withValues(alpha: 0.5 + 0.5 * pulse),
-                            boxShadow: [
-                              BoxShadow(
-                                color: color,
-                                blurRadius: 4,
-                              )
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          'YOUR TURN',
-                          style: TextStyle(
-                            color: color.withValues(alpha: 0.85 + 0.15 * pulse),
-                            fontSize: 8.5,
-                            letterSpacing: 1.5,
-                            fontWeight: FontWeight.bold,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_engine/go_engine.dart';
 import 'package:uuid/uuid.dart';
@@ -154,13 +155,8 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
       }
       return;
     }
-
-    // Transition waking → waiting is handled by _onLog('UPLINK_ESTABLISHED').
-    // Only advance here if the first try succeeded synchronously and the
-    // log handler hasn't already moved us to waiting.
-    if (state.status == WiredStatus.waking) {
-      state = state.copyWith(status: WiredStatus.waiting);
-    }
+    // Transition waking → waiting is driven by _onLog('UPLINK_ESTABLISHED')
+    // once the WebSocket handshake actually succeeds.
   }
 
   /// Sends a startGame request to the server (host only; ≥ 2 players required).
@@ -211,10 +207,8 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
       }
       return;
     }
-
-    if (state.status == WiredStatus.waking) {
-      state = state.copyWith(status: WiredStatus.waiting);
-    }
+    // Transition waking → waiting is driven by _onLog('UPLINK_ESTABLISHED')
+    // once the WebSocket handshake actually succeeds.
   }
 
   // ── Game actions ──────────────────────────────────────────────────────────
@@ -270,6 +264,9 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
   }
 
   void _onLog(String line) {
+    if (line == 'UPLINK_ESTABLISHED' && state.status == WiredStatus.waking) {
+      state = state.copyWith(status: WiredStatus.waiting);
+    }
     _addLog(line);
   }
 
@@ -342,6 +339,30 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
     state = const WiredGameState();
   }
 
+  /// Attaches a mock/fake [IGameTransport] directly for unit tests without
+  /// opening real network sockets.
+  @visibleForTesting
+  void attachTransportForTest(
+    IGameTransport transport, {
+    required String localPlayerId,
+    required String roomCode,
+    WiredRole role = WiredRole.host,
+    WiredStatus initialStatus = WiredStatus.waiting,
+  }) {
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
+    _transport = transport;
+    state = WiredGameState(
+      status: initialStatus,
+      role: role,
+      localPlayerId: localPlayerId,
+      roomCode: roomCode,
+    );
+    _subscribeToTransport();
+  }
+
   /// Sends a chat message to the server (Wired only; no-op on other transports).
   void sendChatMessage(String text) {
     final trimmed = text.trim();
@@ -357,4 +378,27 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
 
 final wiredGameProvider =
     NotifierProvider<WiredGameNotifier, WiredGameState>(WiredGameNotifier.new);
+
+/// Isolated selector for terminal/chat log lines so HUD updates never rebuild
+/// the parent screen or 3D board subtree.
+final wiredGameLogProvider = Provider<List<String>>(
+  (ref) => ref.watch(wiredGameProvider.select((s) => s.logLines)),
+);
+
+/// Watches [wiredGameProvider] while ignoring [WiredGameState.logLines] updates.
+final wiredGameCoreProvider = Provider<WiredGameState>((ref) {
+  ref.watch(wiredGameProvider.select((s) => (
+        s.status,
+        s.role,
+        s.gameState,
+        s.localPlayerId,
+        s.roomCode,
+        s.connectedPlayers,
+        s.maxPlayers,
+        s.errorMessage,
+        s.serverTurnStartedAt,
+      )));
+  return ref.read(wiredGameProvider);
+});
+
 

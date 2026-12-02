@@ -4,6 +4,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import 'core/router/app_router.dart';
 import 'core/theme/cyberpunk_theme.dart';
@@ -12,6 +13,8 @@ import 'core/theme/ui_scale.dart';
 void main() {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    // Enforce Zero-Data Privacy Protocol: never fetch fonts from Google CDN at runtime.
+    GoogleFonts.config.allowRuntimeFetching = false;
 
     // ── Global Error Handlers ────────────────────────────────────────────────
     FlutterError.onError = (details) {

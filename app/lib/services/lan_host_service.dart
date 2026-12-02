@@ -11,9 +11,9 @@ import 'connected_player.dart';
 // ── _ClientConnection (internal) ───────────────────────────────────────────
 
 /// Maximum bytes buffered per TCP connection before the connection is dropped.
-/// Prevents a malicious LAN peer from exhausting host memory by sending a
-/// huge payload with no newline terminator.
-const _kMaxLanMessageBytes = 8192;
+/// Matches the Wired server's 64 KB cap so populated 19×19 GameState snapshots
+/// and restoreGame payloads (~15 KB) never trigger false buffer overflows.
+const _kMaxLanMessageBytes = 65536;
 
 class _ClientConn {
   final Socket socket;
@@ -412,6 +412,7 @@ class LanHostService implements IGameTransport {
   }
 
   void _onClientGone(_ClientConn conn) {
+    if (_disposed) return;
     final pid = conn.playerId;
     if (pid == null) return;
     _clients.remove(pid);
@@ -419,7 +420,7 @@ class LanHostService implements IGameTransport {
     if (_state == null) {
       // Pre-game: simply remove from the lobby.
       _pending.removeWhere((p) => p.id == pid);
-      _playersCtrl.add(players);
+      if (!_playersCtrl.isClosed) _playersCtrl.add(players);
       _log('PLAYER_LEFT_LOBBY: $pid');
       _broadcastAll(
           GameMessage(type: MessageType.playerLeft, payload: {'playerId': pid}));
@@ -712,13 +713,16 @@ class LanHostService implements IGameTransport {
     }
   }
 
+  bool _disposed = false;
+
   void _broadcastStateUpdate(String log) {
+    if (_disposed || _state == null) return;
     final msg = GameMessage(
       type: MessageType.gameStateUpdate,
       payload: {'state': _state!.toJson(), 'log': log},
     );
     _broadcastAll(msg);
-    if (log.isNotEmpty) _logCtrl.add(log);
+    if (log.isNotEmpty && !_logCtrl.isClosed) _logCtrl.add(log);
   }
 
   void _broadcastAll(GameMessage msg) {
@@ -738,7 +742,11 @@ class LanHostService implements IGameTransport {
     } catch (_) {}
   }
 
-  void _log(String msg) => _logCtrl.add(msg);
+  void _log(String msg) {
+    if (!_disposed && !_logCtrl.isClosed) {
+      _logCtrl.add(msg);
+    }
+  }
 
   /// Sends a ping to all connected clients and drops any that have not
   /// responded within [_kPingTimeout].
@@ -759,8 +767,11 @@ class LanHostService implements IGameTransport {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
     _pingTimer?.cancel();
     _pingTimer = null;
+    _turnTimer?.cancel();
+    _turnTimer = null;
     _countdownTimer?.cancel();
     _countdownTimer = null;
     for (final t in _reconnectTimers.values) { t.cancel(); }

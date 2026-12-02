@@ -13,6 +13,13 @@
 
 include: package:lints/recommended.yaml
 
+linter:
+  rules:
+    - avoid_empty_else
+    - cancel_subscriptions
+    - close_sinks
+    - use_super_parameters
+
 # Uncomment the following section to specify additional rules.
 
 # linter:

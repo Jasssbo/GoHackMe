@@ -35,22 +35,25 @@ Every major Go server (OGS, KGS, IGS) supports watchers. Currently a non-player 
 C. No persistence
 Games, move history, and room metadata evaporate on restart. Even a SQLite file via package:sqlite3 would enable replays, player history, and ELO. Hacknet and Bitburner both store full session state. For a stateless cloud deployment you can store games as append-only JSON lines streamed to an S3-compatible bucket.
 
-D. /stats exposes internal room count without auth
+D. ✅ DONE — /stats exposes internal room count without auth
 Anyone can poll GET /stats and correlate with /rooms to infer exactly how many games are active and when the server is idle. For a competitive game this is fine; for a production service you'd gate it behind a bearer token or remove it.
+— Implemented: `buildStatsHandler` in `server/lib/src/http_middleware.dart` gates `GET /stats` behind `Authorization: Bearer <STATS_TOKEN>` whenever `STATS_TOKEN` is configured in the environment.
 
 E. No server-side move log or replay feed
 The server discards every ActionSuccess.logMessage after broadcasting. Store these in a List<String> per room and include them in a GET /rooms/:id/log endpoint — the basis for a replay system and better post-game analysis.
 
-F. Server tests are stale and give false confidence
+F. ✅ DONE — Server tests are stale and give false confidence
 server_test.dart tests / and /echo/hello — sample routes that no longer exist. They fail with 404. Replace with tests that actually cover /health, /rooms, WebSocket join/join-collision, rate limiting, and UUID validation.
+— Implemented: `server_test.dart`, `geo_and_rate_limit_test.dart`, and `game_room_test.dart` cover `/health`, `/rooms`, `/stats` bearer auth, HTTP rate limiting (`429`), proxy IP extraction, WS security guards, full 2-player gameplay, `NOT_HOST`, pre-game host disconnect, and mid-game reconnects.
 
 3. Flutter App
 A. ✅ DONE — No haptic feedback on stone placement
 Every production mobile game uses haptics. HapticFeedback.mediumImpact() on stone placement and HapticFeedback.heavyImpact() on capture would dramatically improve feel — one-line change per event.
 — Implemented: medium on placement, light on attack dispatch, heavy on capture detection in `didUpdateWidget`.
 
-B. No audio
+B. ✅ DONE — No audio
 Stone placement, captures, and attack launches have no sound. Hacknet's sound design is 70% of its atmosphere. Even simple 8-bit tones generated with package:audioplayers would transform the cyberpunk experience. Bitburner/IPvGO uses distinct click sounds per action type.
+— Implemented: `AudioService` with 4-slot polyphonic pool, gameplay/attack/boot WAV assets under `app/assets/audio/`, and global mute toggle.
 
 C. No deep links / share sheet for room codes
 If a host wants to invite someone to a Wired room, they have to communicate the 6-char code out-of-band. go_router already supports GoRouter.of(context).go() from a URI; adding app_links or Flutter's uni_links would let you generate shareable links like gohackme://join/XYZABC that open the app directly into the join flow.
@@ -66,24 +69,29 @@ Every mobile Go app has undo in single-player. LocalGameNotifier could maintain 
 F. App lifecycle: game continues while backgrounded
 When the app goes to background mid-Wired game, the server's 15 s turn timer fires and auto-passes. The client has no warning. Add WidgetsBindingObserver.didChangeAppLifecycleState in WiredGameScreen to emit a BACKGROUNDED log line and optionally display a banner on resume showing missed turns.
 
-G. Responsive layout
+G. ✅ DONE — Responsive layout
 On tablets and landscape desktop the board takes up a fixed fraction of screen. LayoutBuilder + a two-column game layout (board left, HUD right) for screens wider than 600 pt would make the desktop build feel intentional rather than a stretched phone UI.
+— Implemented: `GameLayout` switches between `_buildPortraitBody` and two-column `_buildLandscapeBody` (board left, attack deck + terminal HUD right).
 
-H. Accessibility
+H. 🟡 IN PROGRESS — Accessibility
 No Semantics wrappers on board intersections, no excludeSemantics on decorative glitch effects. A screen reader cannot play the game. At minimum, each intersection should have a Semantics(label: '${color} stone at ${col}${row}') for accessibility compliance.
+— Progress: Board container `Semantics`, `GameStatusStrip` button `Semantics`, and `ExcludeSemantics` on decorative `GlitchOverlay` scanlines/glitch strips are implemented; per-intersection board navigation remains for future work.
 
 I. Dependency drift
 flutter_riverpod ^2.6.1 is pinned behind v3 (a major Riverpod release with breaking changes but also large performance gains). go_router ^14.8.1 is behind v17. These won't break anything today but will block adopting new Flutter versions. Both packages have migration guides.
 
-J. build_runner and build_resolvers are discontinued
+J. ✅ DONE — build_runner and build_resolvers are discontinued
 flutter pub outdated showed these are discontinued. They're only dev dependencies (used by riverpod_generator and json_serializable) but when they eventually stop working you'll need to migrate to Dart Macros or an alternative. Worth tracking as a known tech-debt item.
+— Implemented: Unused `build_runner`, `riverpod_generator`, `json_serializable`, `custom_lint`, `riverpod_lint`, `riverpod_annotation`, and `json_annotation` removed from `app/pubspec.yaml` (pruning 46 transitive dependencies).
 
 4. Security / Production Ops (remaining from audit)
-A. Android cleartext is globally permitted
-network_security_config.xml:22 sets cleartextTrafficPermitted="true" globally. The comment explains the LAN constraint correctly, but this also silently allows any future http:// or ws:// URL for any host including internet ones. The safer shape: set cleartextTrafficPermitted="false" at base level and rely on NSAllowsLocalNetworking-equivalent (<base-config cleartextTrafficPermitted="false">) plus an explicit <domain-config> for localhost only. LAN IP routing still works via NSAllowsLocalNetworking on iOS; Android LAN traffic goes through the socket directly without HTTP, so game data (TCP/WS raw sockets) is unaffected by the NSC flag.
+A. ✅ DONE — Android cleartext is globally permitted
+network_security_config.xml:22 sets cleartextTrafficPermitted="true" globally.
+— Implemented: `base-config cleartextTrafficPermitted="false"` enforced globally with `localhost`/`127.0.0.1` domain override only.
 
-B. No CI pipeline at all
+B. ✅ DONE — No CI pipeline at all
 No workflows. For production you need at minimum: dart test + flutter test on push, flutter analyze as a gate, and dart pub outdated as a weekly scheduled job. GitHub Actions has free minutes for public repos.
+— Implemented: `.github/workflows/ci.yml`, `security.yml` (OSV-Scanner + TruffleHog), and `outdated.yml` active.
 
 C. ✅ DONE — /rooms leaks geolocation metadata publicly
 The city/country/lat/lon of the host's IP is returned to anyone who calls GET /rooms. This is a privacy risk. Either omit coordinates from the public rooms list (keep them only for internal globe rendering) or only return coarse data (country code only, no coordinates or city).

@@ -120,7 +120,11 @@ class LocalGameNotifier extends Notifier<GameState?> {
 
   /// Generates display names for [botCount] bots at [difficulty].
   static List<String> _makeBotLabels(BotDifficulty difficulty, int botCount) {
-    final ver = difficulty == BotDifficulty.beginner ? 'v0.1' : 'v0.5';
+    final ver = switch (difficulty) {
+      BotDifficulty.beginner => 'v0.1',
+      BotDifficulty.intermediate => 'v0.5',
+      BotDifficulty.advanced => 'v1.0',
+    };
     if (botCount == 1) return ['BOT_$ver'];
     const suffixes = ['A', 'B', 'C'];
     return List.generate(botCount, (i) => 'BOT_${suffixes[i]}_$ver');

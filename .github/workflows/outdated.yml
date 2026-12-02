@@ -3,6 +3,9 @@ name: Dependency Check
 on:
   workflow_dispatch:       # Trigger manually from the Actions tab when needed
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: "outdated — ${{ matrix.label }}"
@@ -25,10 +28,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # flutter-action installs both Flutter and Dart, so it covers all cases.
-      - uses: subosito/flutter-action@v2
+      - name: Setup Dart
+        if: matrix.tool == 'dart'
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - name: Setup Flutter
+        if: matrix.tool == 'flutter'
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
+          cache: true
 
       - name: Install dependencies
         run: ${{ matrix.tool }} pub get

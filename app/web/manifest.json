@@ -1,11 +1,11 @@
 {
-    "name": "gohackme",
-    "short_name": "gohackme",
+    "name": "GoHackMe",
+    "short_name": "GoHackMe",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#060A0D",
+    "theme_color": "#060A0D",
+    "description": "A cyberpunk/hacking-themed multiplayer Go variant.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

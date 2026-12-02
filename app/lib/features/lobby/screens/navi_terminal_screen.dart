@@ -7,250 +7,7 @@ import '../../../core/performance/performance_provider.dart';
 import '../../../core/privacy/privacy_dialog.dart';
 import '../../../core/theme/cyberpunk_colors.dart';
 import '../../../services/audio_service.dart';
-
-// ── NAVI response content ─────────────────────────────────────────────────
-
-const _naviGreeting = [
-  '> NAVI PROTOCOL v7.1 — CONNECTING...',
-  '> CARRIER SIGNAL: DETECTED.',
-  '> WIRED HANDSHAKE: COMPLETE.',
-  '> ENTITY LINK: ESTABLISHED.',
-  '',
-  '  No matter where you are,',
-  '  everyone is always connected.',
-  '',
-  '  I am NAVI. I am your guide to the Wired.',
-  '  You are holding a protocol — Go,',
-  '  played as a conflict between entities across the network.',
-  '  The board is real. The attacks are real.',
-  '  The separation between game and network is an illusion.',
-  '',
-  '  Type [help] if you feel lost.',
-  '  Type [exit] to jack out.',
-  '',
-];
-
-const Map<String, List<String>> _naviResponses = {
-  'help': [
-    '> AVAILABLE QUERIES:',
-    '',
-    '  [1]        — what is GoHackMe?',
-    '  [2]        — how do i play?',
-    '  [3]        — what are the attacks?',
-    '  [4]        — how do i play with others?',
-    '  [location] — set/view Wired map location (location <country>)',
-    '  [lang]     — language settings (lang en/es/ja/zh)',
-    '  [privacy]  — view zero-data privacy policy',
-    '  [lain]     — what is the wired?',
-    '  [tos]      — terms of service / legal protocol',
-    '',
-  ],
-  '1': [
-    '> LOADING: PROTOCOL_CONTEXT...',
-    '',
-    '  GoHackMe exists on two layers simultaneously.',
-    '',
-    '  THE WIRED — the substrate:',
-    '  The Wired is the network beneath the network.',
-    '  The place where consciousness, data, and identity dissolve into one.',
-    '  It predates the internet. It predates language.',
-    '  It is where this game is played.',
-    '',
-    '  THE BOARD — the protocol:',
-    '  Go is the oldest strategy game on Earth.',
-    '  Entities alternate placing stones on a grid,',
-    '  claiming territory by surrounding it.',
-    '  No randomness. No hidden information. Infinite depth.',
-    '  Each intersection is a node.',
-    '  Each group of stones, a subnet.',
-    '  Capture or be captured.',
-    '',
-    '  THE HACKS — the breach:',
-    '  You earn subnets by controlling the board.',
-    '  Spend them to run attack scripts against opponents.',
-    '  DDOS. WORM. BACKDOOR. PSYCHE.',
-    '  Defend your firewall. Breach theirs.',
-    '  The board is both the game and the battlefield.',
-    '',
-  ],
-  '2': [
-    '> LOADING: RULESET_v7.1...',
-    '',
-    '  Standard Go with a hacker layer on top.',
-    '',
-    '  CORE RULES:',
-    '  • Entities alternate placing stones on intersections.',
-    '  • A group with no empty adjacent points (liberties)',
-    '    is captured and removed from the board.',
-    '  • You cannot recreate a previous board state (superko).',
-    '  • PASS ends your turn.',
-    '  • Two consecutive passes end the game.',
-    '',
-    '  BOARD SIZES:',
-    '  • 9×9  — fast. aggressive. good for learning.',
-    '  • 13×13 — medium depth.',
-    '  • 19×19 — full protocol. the real Wired.',
-    '',
-    '  PLAYERS: 2 to 4 entities per session.',
-    '',
-    '  SCORING (area / Chinese rules):',
-    '  Count your stones + empty intersections you fully surround.',
-    '  Most territory wins.',
-    '',
-    '  SUBNETS:',
-    '  • +1 SN each turn automatically.',
-    '  • +1 SN for placing on a star point (hoshi).',
-    '  • +1 SN per enemy stone captured.',
-    '  Subnets fund your attacks. Hoard them wisely.',
-    '',
-    '  TURN TIMER:',
-    '  Each entity has 15 seconds per turn.',
-    '  Exceed it and the system will auto-skip your turn.',
-    '  The Wired waits for no one.',
-    '',
-  ],
-  '3': [
-    '> LOADING: ATTACK_CODEX_v7.1...',
-    '',
-    '  All attacks are executed during the attack phase,',
-    '  before you place your stone.',
-    '  You may chain multiple attacks in one turn.',
-    '',
-    '  BACKDOOR.sh      — 3 SN',
-    '  Self-exploit. Place 2 stones this turn instead of 1.',
-    '',
-    '  PATCH.sh         — 4 SN',
-    '  Apply security patch. Block next incoming attack. Stacks.',
-    '',
-    '  WORM.sh          — 4 SN',
-    '  Inject worm. Overwrite one enemy stone with yours.',
-    '  Target a specific enemy stone on the board.',
-    '',
-    '  TROJAN.sh        — 5 SN',
-    '  Deploy trojan. Steal half their subnets.',
-    '  You gain what they lose.',
-    '',
-    '  KNIGHTS_EYE.sh   — 6 SN',
-    '  Deploy trap on your own stone.',
-    '  If that stone is captured, it reclaims itself',
-    '  and captures all adjacent enemy stones.',
-    '',
-    '  DDOS.sh          — 7 SN',
-    '  Flood target node. Target skips next placement.',
-    '',
-    '  MITM.sh          — 8 SN',
-    '  Hijack next turn. You place the enemy\'s stone.',
-    '  They skip their attack phase.',
-    '',
-    '  PSYCHE.sh        — 10 SN',
-    '  Initiate countdown protocol.',
-    '  All enemies must act within 5 seconds',
-    '  for 3 turns or be auto-skipped.',
-    '  Use when you\'re winning. Make them panic.',
-    '',
-  ],
-  '4': [
-    '> LOADING: NETWORK_PROTOCOLS...',
-    '',
-    '  Three ways to run a session:',
-    '',
-    '  CLOSED_CIRCUIT — solo:',
-    '  • 1v1 against a local bot entity.',
-    '  • No network required.',
-    '  • LAYER_1 — beginner bot. forgiving.',
-    '  • LAYER_2 — intermediate bot. it adapts.',
-    '  • Full attack system active.',
-    '  • 15-second turn timer enforced.',
-    '',
-    '  LOCAL_WIRED — LAN:',
-    '  • All entities must share the same local network.',
-    '  • One entity opens a LAYER (TCP server on their device).',
-    '  • Others are discovered automatically — no IPs needed.',
-    '  • 2 to 4 players. 15-second turn timer.',
-    '  • Zero latency. Fully isolated from the internet.',
-    '',
-    '  THE_WIRED — online:',
-    '  • Connects to a remote server over WebSocket.',
-    '  • One entity opens a LAYER and receives a room code.',
-    '  • Share the code. Others jack in with it.',
-    '  • 2 to 4 players. 15-second turn timer.',
-    '  • Works anywhere. The Wired has no walls.',
-    '',
-  ],
-  'lain': [
-    '> ACCESSING: /lain/iwakura.log',
-    '',
-    '  Present day. Present time.',
-    '',
-    '  MESSAGE FROM: Chisa Yomoda',
-    '',
-    '  "...I have only given up my body..."',
-    '  "...I can use this system to explain to you..."',
-    '  "...that I am still alive..."',
-    '  "...Here, there is a God."',
-    '',
-  ],
-  'tos': [
-    '> LOADING: LEGAL_PROTOCOL_v1.0...',
-    '',
-    '  TERMS OF SERVICE — GoHackMe',
-    '  Last updated: 2026',
-    '',
-    '  — ACCEPTANCE —',
-    '  By jacking in you agree to these terms.',
-    '  If you do not agree, jack out now.',
-    '',
-    '  — THE SOFTWARE —',
-    '  GoHackMe is provided free of charge, as-is.',
-    '  Source code is available under the MIT License.',
-    '  No warranty is expressed or implied.',
-    '  We are not liable for any damages arising from use.',
-    '',
-    '  — ONLINE MULTIPLAYER (THE WIRED) —',
-    '  The Wired mode transmits your display name and',
-    '  self-reported country node location. No third-party',
-    '  IP-API services are ever pinged.',
-    '  All server room data is erased within 2 hours.',
-    '',
-    '  — CHAT —',
-    '  In-game chat is visible to all entities in your room.',
-    '  You agree not to transmit:',
-    '  • Hate speech or harassment of any kind.',
-    '  • Personal data of others without their consent.',
-    '  • Content that is illegal in your jurisdiction.',
-    '  We reserve the right to block entities who violate',
-    '  these rules without prior notice.',
-    '',
-    '  — USER CONTENT —',
-    '  Display names and chat messages are user-generated.',
-    '  You are solely responsible for what you transmit.',
-    '  We do not moderate content in real time.',
-    '',
-    '  — CHILDREN —',
-    '  GoHackMe is rated 12+.',
-    '  Do not use The Wired mode if you are under 13 (US)',
-    '  or under 16 (EU) without parental consent.',
-    '',
-    '  — CHANGES —',
-    '  These terms may be updated at any time.',
-    '  Continued use after an update means acceptance.',
-    '',
-    '  — GOVERNING LAW —',
-    '  These terms are governed by applicable local law.',
-    '  Disputes shall be resolved in your jurisdiction.',
-    '',
-    '  — PUBLIC LEGAL & PRIVACY PROTOCOL —',
-    '  Public Web Privacy Policy:',
-    '  https://jasssbo.github.io/GoHackMe/privacy.html',
-    '',
-    '  — CONTACT & ISSUES —',
-    '  To report a violation, request data purge, or open an issue:',
-    '  https://github.com/Jasssbo/GoHackMe_Flutter',
-    '',
-    '  End of protocol. The Wired remembers.',
-    '',
-  ],
-};
+import '../widgets/navi_command_parser.dart';
 
 // ── Screen ────────────────────────────────────────────────────────────────
 
@@ -275,7 +32,7 @@ class _NaviTerminalScreenState extends ConsumerState<NaviTerminalScreen> {
   void initState() {
     super.initState();
     _inputCtrl.addListener(_onInputChanged);
-    _typeLines(_naviGreeting, onDone: () {
+    _typeLines(naviGreeting, onDone: () {
       if (mounted) setState(() => _inputEnabled = true);
       _requestFocus();
     });
@@ -350,116 +107,101 @@ class _NaviTerminalScreenState extends ConsumerState<NaviTerminalScreen> {
   void _submit() {
     if (!_inputEnabled || _isTyping) return;
 
-    final raw = _inputCtrl.text.trim().toLowerCase();
-    if (raw.isEmpty) return;
+    final display = _inputCtrl.text.trim();
+    if (display.isEmpty) return;
 
     ref.read(audioServiceProvider).playMenuSelect();
 
-    final display = _inputCtrl.text.trim();
     _prevInputText = '';
     _inputCtrl.clear();
 
     _appendLine('> $display', kind: _LineKind.user);
 
-    if (raw == 'exit') {
-      _appendLine('', kind: _LineKind.navi);
-      _appendLine('  Jacking out. See you in the Wired.', kind: _LineKind.navi);
-      _appendLine('', kind: _LineKind.navi);
-      setState(() => _inputEnabled = false);
-      Future<void>.delayed(const Duration(milliseconds: 900), () {
-        if (mounted) Navigator.of(context).pop();
-      });
-      return;
-    }
-
-    if (raw == 'privacy') {
-      PrivacyNoticeDialog.show(context);
-      _appendLine('  Opening ZERO_DATA_PRIVACY_POLICY modal...', kind: _LineKind.navi);
-      _requestFocus();
-      return;
-    }
-
-    if (raw.startsWith('location') || raw.startsWith('loc')) {
-      final parts = raw.split(RegExp(r'\s+'));
-      if (parts.length > 1) {
-        final query = parts.sublist(1).join(' ');
-        ref.read(userLocationProvider.notifier).setCountry(query).then((loc) {
-          if (!mounted) return;
-          _appendLine('  LOCATION_SET :: ${loc.countryName} (${loc.countryCode})', kind: _LineKind.navi);
-          _appendLine('  CASUAL_IP    :: ${loc.casualIp}', kind: _LineKind.navi);
-          _appendLine('  GLOBE_PIN    :: LAT ${loc.lat.toStringAsFixed(2)}, LON ${loc.lon.toStringAsFixed(2)}', kind: _LineKind.navi);
-          _appendLine('  Origin node location updated for the Wired Matchmaking globe.', kind: _LineKind.navi);
-          _requestFocus();
+    switch (parseNaviCommand(display)) {
+      case NaviExitCommand():
+        _appendLine('', kind: _LineKind.navi);
+        _appendLine('  Jacking out. See you in the Wired.', kind: _LineKind.navi);
+        _appendLine('', kind: _LineKind.navi);
+        setState(() => _inputEnabled = false);
+        Future<void>.delayed(const Duration(milliseconds: 900), () {
+          if (mounted) Navigator.of(context).pop();
         });
-      } else {
-        final current = ref.read(userLocationProvider).valueOrNull;
-        if (current != null) {
-          _appendLine('  CURRENT LOCATION:', kind: _LineKind.navi);
-          _appendLine('  • Country  : ${current.countryName} (${current.countryCode})', kind: _LineKind.navi);
-          _appendLine('  • Casual IP: ${current.casualIp}', kind: _LineKind.navi);
-          _appendLine('  • Globe Pin: LAT ${current.lat.toStringAsFixed(2)}, LON ${current.lon.toStringAsFixed(2)}', kind: _LineKind.navi);
-        } else {
-          _appendLine('  NO LOCATION CONFIGURED YET.', kind: _LineKind.navi);
-        }
-        _appendLine('  Type [location <country>] to set origin location (e.g. location US, location Italy).', kind: _LineKind.navi);
+
+      case NaviPrivacyCommand():
+        PrivacyNoticeDialog.show(context);
+        _appendLine('  Opening ZERO_DATA_PRIVACY_POLICY modal...', kind: _LineKind.navi);
         _requestFocus();
-      }
-      return;
-    }
 
-    if (raw.startsWith('lang')) {
-      final parts = raw.split(RegExp(r'\s+'));
-      if (parts.length > 1) {
-        final code = parts[1];
-        final lang = AppLanguage.fromCode(code);
-        ref.read(localeProvider.notifier).setLanguage(lang);
-        _appendLine('  LANGUAGE_SET :: ${lang.label} (${lang.code})', kind: _LineKind.navi);
-        _appendLine('  UI strings updated to ${lang.nativeName}.', kind: _LineKind.navi);
-      } else {
-        _appendLine('  SUPPORTED LANGUAGES:', kind: _LineKind.navi);
-        for (final l in AppLanguage.values) {
-          _appendLine('  • ${l.code.padRight(4)} — ${l.label} (${l.nativeName})', kind: _LineKind.navi);
-        }
-        _appendLine('  Type [lang <code>] to switch language.', kind: _LineKind.navi);
-      }
-      _requestFocus();
-      return;
-    }
-
-    if (raw.startsWith('perf')) {
-      final parts = raw.split(RegExp(r'\s+'));
-      if (parts.length > 1) {
-        final mode = PerformanceMode.fromCode(parts[1]);
-        ref.read(performanceModeProvider.notifier).setMode(mode);
-        _appendLine('  PERFORMANCE_MODE :: ${mode.label}', kind: _LineKind.navi);
-        _appendLine('  ${mode.description}', kind: _LineKind.navi);
-      } else {
-        final current = ref.read(performanceModeProvider);
-        _appendLine('  CURRENT PERFORMANCE MODE: ${current.label}', kind: _LineKind.navi);
-        _appendLine('  • high  — Full 60 FPS ambient pulse animations', kind: _LineKind.navi);
-        _appendLine('  • save  — Power-save static glow mode (0 FPS GPU idle)', kind: _LineKind.navi);
-        _appendLine('  Type [perf high] or [perf save] to toggle.', kind: _LineKind.navi);
-      }
-      _requestFocus();
-      return;
-    }
-
-    final response = _naviResponses[raw];
-    if (response != null) {
-      setState(() => _inputEnabled = false);
-      _typeLines(response, onDone: () {
-        if (mounted) {
-          setState(() => _inputEnabled = true);
+      case NaviLocationCommand(:final query):
+        if (query != null) {
+          ref.read(userLocationProvider.notifier).setCountry(query).then((loc) {
+            if (!mounted) return;
+            _appendLine('  LOCATION_SET :: ${loc.countryName} (${loc.countryCode})', kind: _LineKind.navi);
+            _appendLine('  CASUAL_IP    :: ${loc.casualIp}', kind: _LineKind.navi);
+            _appendLine('  GLOBE_PIN    :: LAT ${loc.lat.toStringAsFixed(2)}, LON ${loc.lon.toStringAsFixed(2)}', kind: _LineKind.navi);
+            _appendLine('  Origin node location updated for the Wired Matchmaking globe.', kind: _LineKind.navi);
+            _requestFocus();
+          });
+        } else {
+          final current = ref.read(userLocationProvider).valueOrNull;
+          if (current != null) {
+            _appendLine('  CURRENT LOCATION:', kind: _LineKind.navi);
+            _appendLine('  • Country  : ${current.countryName} (${current.countryCode})', kind: _LineKind.navi);
+            _appendLine('  • Casual IP: ${current.casualIp}', kind: _LineKind.navi);
+            _appendLine('  • Globe Pin: LAT ${current.lat.toStringAsFixed(2)}, LON ${current.lon.toStringAsFixed(2)}', kind: _LineKind.navi);
+          } else {
+            _appendLine('  NO LOCATION CONFIGURED YET.', kind: _LineKind.navi);
+          }
+          _appendLine('  Type [location <country>] to set origin location (e.g. location US, location Italy).', kind: _LineKind.navi);
           _requestFocus();
         }
-      });
-    } else {
-      _appendLine(
-        '  Unknown query. Type [help] for available commands.',
-        kind: _LineKind.navi,
-      );
-      _appendLine('', kind: _LineKind.navi);
-      _requestFocus();
+
+      case NaviLangCommand(:final code):
+        if (code != null) {
+          final lang = AppLanguage.fromCode(code);
+          ref.read(localeProvider.notifier).setLanguage(lang);
+          _appendLine('  LANGUAGE_SET :: ${lang.label} (${lang.code})', kind: _LineKind.navi);
+          _appendLine('  UI strings updated to ${lang.nativeName}.', kind: _LineKind.navi);
+        } else {
+          _appendLine('  SUPPORTED LANGUAGES:', kind: _LineKind.navi);
+          for (final l in AppLanguage.values) {
+            _appendLine('  • ${l.code.padRight(4)} — ${l.label} (${l.nativeName})', kind: _LineKind.navi);
+          }
+          _appendLine('  Type [lang <code>] to switch language.', kind: _LineKind.navi);
+        }
+        _requestFocus();
+
+      case NaviPerfCommand(:final modeCode):
+        if (modeCode != null) {
+          final mode = PerformanceMode.fromCode(modeCode);
+          ref.read(performanceModeProvider.notifier).setMode(mode);
+          _appendLine('  PERFORMANCE_MODE :: ${mode.label}', kind: _LineKind.navi);
+          _appendLine('  ${mode.description}', kind: _LineKind.navi);
+        } else {
+          final current = ref.read(performanceModeProvider);
+          _appendLine('  CURRENT PERFORMANCE MODE: ${current.label}', kind: _LineKind.navi);
+          _appendLine('  • high  — Full 60 FPS ambient pulse animations', kind: _LineKind.navi);
+          _appendLine('  • save  — Power-save static glow mode (0 FPS GPU idle)', kind: _LineKind.navi);
+          _appendLine('  Type [perf high] or [perf save] to toggle.', kind: _LineKind.navi);
+        }
+        _requestFocus();
+
+      case NaviStaticResponseCommand(:final lines):
+        setState(() => _inputEnabled = false);
+        _typeLines(lines, onDone: () {
+          if (mounted) {
+            setState(() => _inputEnabled = true);
+            _requestFocus();
+          }
+        });
+
+      case NaviUnknownCommand():
+        _appendLine(
+          '  Unknown query. Type [help] for available commands.',
+          kind: _LineKind.navi,
+        );
+        _appendLine('', kind: _LineKind.navi);
+        _requestFocus();
     }
   }
 

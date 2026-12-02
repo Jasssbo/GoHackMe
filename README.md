@@ -1,4 +1,4 @@
-# GoHackMe `v0.4.3`
+# GoHackMe `v0.5.0`
 
 A cyberpunk/hacking-themed multiplayer Go variant for mobile and desktop.
 Players conquer subnets and launch cyberattacks on opponents' territory — wrapped in a neon-noir aesthetic inspired by *Serial Experiments Lain* and BitBurner's IPvGO minigame.
@@ -64,10 +64,11 @@ GoHackMe strictly follows a **Zero-Data Privacy Protocol**:
 - [Flutter SDK](https://flutter.dev/docs/get-started/install) ≥ 3.5
 - Git
 - Android SDK / Android Studio (if targeting Android)
-- Linux desktop deps:
+- Linux desktop deps (Ubuntu / Debian / Mint):
   ```bash
-  sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev lld-18
+  sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev lld-18 libstdc++-14-dev
   ```
+  > If `clang++` fails with `'type_traits' file not found`, install the `libstdc++-<N>-dev` package matching the highest GCC version present in `/usr/lib/gcc/x86_64-linux-gnu/`.
 
 ### Clone & bootstrap
 
@@ -162,11 +163,11 @@ cd app && flutter test
 cd server && dart test
 ```
 
-## Architecture overview
+## Architecture & Libraries
 
-- **`go_engine`** — pure Dart, zero Flutter deps. Go rules (superko, area scoring), the attack system, and the shared `GameMessage` wire protocol.
-- **`server`** — server-authoritative Shelf/WebSocket server. Validates every move via `GameEngine`, broadcasts full `GameState` snapshots, manages rooms. Runs in Docker.
-- **`app`** — Flutter with Riverpod state management, go_router navigation, and a custom cyberpunk theme.
+- **`packages/go_engine`** — pure Dart (**zero runtime dependencies**, zero Flutter deps). Go rules (Zobrist superko, Chinese area scoring), the 8-attack combat system, 3-tier Bot AI, and the shared `GameMessage` wire protocol.
+- **`server`** — server-authoritative Dart HTTP + WebSocket server (`shelf`, `shelf_router`, `shelf_web_socket`, `web_socket_channel`, `crypto`, `go_engine`). Validates every move via `GameEngine`, broadcasts full `GameState` snapshots, enforces HTTP/WS rate limits, and runs in Docker.
+- **`app`** — Flutter client (`flutter_riverpod`, `go_router`, `web_socket_channel`, `http`, `crypto`, `google_fonts` with local `ShareTechMono`, `audioplayers`, `shared_preferences`, `path_provider`, `uuid`, `go_engine`).
 
 ## Security & Privacy Highlights
 

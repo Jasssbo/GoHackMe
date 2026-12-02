@@ -101,7 +101,7 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final lanState = ref.watch(lanGameProvider);
+    final lanState = ref.watch(lanGameCoreProvider);
 
     return Scaffold(
       backgroundColor: CyberpunkColors.background,
@@ -124,22 +124,26 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
         );
 
       case LanGameStatus.waiting:
-        return _WaitingPanel(
-          isHost: _isHost,
-          roomCode: ls.roomCode,
-          players: ls.connectedPlayers,
-          maxPlayers: ls.maxPlayers,
-          logLines: ls.logLines,
-          onStart: _isHost ? () => ref.read(lanGameProvider.notifier).startGameNow() : null,
-          onBack: () => context.go(Routes.lobby),
+        return Consumer(
+          builder: (_, ref, __) => _WaitingPanel(
+            isHost: _isHost,
+            roomCode: ls.roomCode,
+            players: ls.connectedPlayers,
+            maxPlayers: ls.maxPlayers,
+            logLines: ref.watch(lanGameLogProvider),
+            onStart: _isHost ? () => ref.read(lanGameProvider.notifier).startGameNow() : null,
+            onBack: () => context.go(Routes.lobby),
+          ),
         );
 
       case LanGameStatus.over:
         if (ls.gameState == null) return const SizedBox.shrink();
-        return _GameOverPanel(
-          state: ls.gameState!,
-          logLines: ls.logLines,
-          onBack: () => context.go(Routes.lobby),
+        return Consumer(
+          builder: (_, ref, __) => _GameOverPanel(
+            state: ls.gameState!,
+            logLines: ref.watch(lanGameLogProvider),
+            onBack: () => context.go(Routes.lobby),
+          ),
         );
 
       case LanGameStatus.playing:
@@ -150,7 +154,7 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
           localPlayerId: ls.localPlayerId,
           statusLabel: 'WIRED:${ls.roomCode}',
           attackBurst: _attackGlitch,
-          logLines: ls.logLines,
+          logLinesProvider: lanGameLogProvider,
           lastPlaced: _lastPlaced,
           onExit: () {
             ref.read(lanGameProvider.notifier).leave();

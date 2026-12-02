@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:go_engine/go_engine.dart';
 
@@ -99,14 +100,20 @@ class BoardPainter extends CustomPainter {
   final int       boardSize;
   final Position? lastPlaced;
   final double    starPulse;
-  final double    packetPhase;
   final double    flickerAlpha;
+
+  /// Optional live listenables so animation ticks trigger `RenderCustomPaint`
+  /// repaints directly via `super(repaint: ...)` without rebuilding widgets
+  /// or instantiating a new [BoardPainter] each frame.
+  final ValueListenable<double>? starPulseListenable;
+  final ValueListenable<double>? activePulseListenable;
+  final ValueListenable<double>? flickerAlphaListenable;
 
   /// Stone color of the player whose turn it is.
   /// When non-null, that player's stones receive a subtle blink ring.
   final StoneColor? activePlayerColor;
 
-  /// Value from the turn-blink AnimationController [0..1], reversed.
+  /// Fallback value [0..1] when [activePulseListenable] is not provided.
   final double activePulse;
 
   final double azimuth;
@@ -118,12 +125,15 @@ class BoardPainter extends CustomPainter {
   final Map<Position, StoneColor>? scoringTerritory;
 
   BoardPainter({
+    super.repaint,
     required this.board,
     required this.boardSize,
     this.lastPlaced,
     this.starPulse    = 0.5,
-    this.packetPhase  = 0.0,
     this.flickerAlpha = 0.0,
+    this.starPulseListenable,
+    this.activePulseListenable,
+    this.flickerAlphaListenable,
     this.activePlayerColor,
     this.activePulse  = 0.5,
     this.azimuth   = math.pi / 4,
@@ -131,6 +141,11 @@ class BoardPainter extends CustomPainter {
     this.zoom      = 1.0,
     this.scoringTerritory,
   });
+
+  double get _effectiveStarPulse => starPulseListenable?.value ?? starPulse;
+  double get _effectiveActivePulse => activePulseListenable?.value ?? activePulse;
+  double get _effectiveFlickerAlpha =>
+      flickerAlphaListenable?.value ?? flickerAlpha;
 
   var _cosAz   = 0.0;
   var _sinAz   = 0.0;
@@ -141,19 +156,46 @@ class BoardPainter extends CustomPainter {
   var _cy      = 0.0;
   var _boardCx = 0.0;
 
-  final _rng = math.Random(42);
+  // ── Static reusable GPU/Canvas buffers (zero cross-frame native allocs) ───
+  static final Path _quadPathBuffer = Path();
+  static final Path _hexPathBuffer = Path();
+  static final Path _squarePathBuffer = Path();
+  static final Path _tracePathBuffer = Path();
+  static final Path _diamondPathBuffer = Path();
 
-  // ── Pre-allocated reusable buffers for Optimization 2 ────────────────────
-  final Path _quadPathBuffer = Path();
-  final Path _hexPathBuffer = Path();
-  final Path _squarePathBuffer = Path();
-  final Path _tracePathBuffer = Path();
-  final Path _diamondPathBuffer = Path();
+  static final Paint _bgPaint = Paint()..color = const Color(0xFF030506);
+  static final Paint _vignettePaint = Paint();
+  static final Paint _fillPaint = Paint()..style = PaintingStyle.fill;
+  static final Paint _strokePaint = Paint()..style = PaintingStyle.stroke;
+  static final Paint _roundStrokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
 
-  final Paint _bgPaint = Paint()..color = const Color(0xFF030506);
-  final Paint _vignettePaint = Paint();
   static Shader? _cachedVignetteShader;
   static Size _cachedVignetteSize = Size.zero;
+
+  // Cached coordinate TextPainters keyed by (boardSize, quantizedFontSize).
+  static int _cachedCoordBoardSize = -1;
+  static int _cachedCoordFontBucket = -1;
+  static List<TextPainter> _cachedColLabels = const [];
+  static List<TextPainter> _cachedRowLabels = const [];
+
+  // Pre-computed O(1) star-point lookup sets for standard board sizes.
+  static final Map<int, Set<Position>> _starSetCache = {
+    9: {
+      const Position(2, 2), const Position(6, 2),
+      const Position(4, 4),
+      const Position(2, 6), const Position(6, 6),
+    },
+    13: {
+      for (final x in const [3, 6, 9])
+        for (final y in const [3, 6, 9]) Position(x, y),
+    },
+    19: {
+      for (final x in const [3, 9, 15])
+        for (final y in const [3, 9, 15]) Position(x, y),
+    },
+  };
 
   Offset _proj(double bx, double by, double y) {
     final wx = bx - _boardCx;
@@ -258,15 +300,15 @@ class BoardPainter extends CustomPainter {
 
   void _drawBoardTopSurface(Canvas canvas, Size size,
       Offset t00, Offset t10, Offset t11, Offset t01) {
+    final aPulse = _effectiveActivePulse;
     final path = _quad(t00, t10, t11, t01);
-    canvas.drawPath(path,
-        Paint()..color = const Color(0xFF05080A)..style = PaintingStyle.fill);
+    _fillPaint.color = const Color(0xFF05080A);
+    canvas.drawPath(path, _fillPaint);
     canvas.save();
     canvas.clipPath(path);
-    final dp = Paint()
+    _roundStrokePaint
       ..color = const Color(0xFF0E1A15).withValues(alpha: 0.6)
-      ..strokeWidth = 1.1
-      ..strokeCap = StrokeCap.round;
+      ..strokeWidth = 1.1;
     final step = _s * 0.55;
     if (step > 1.0) {
       final points = <Offset>[];
@@ -277,7 +319,7 @@ class BoardPainter extends CustomPainter {
         }
       }
       if (points.isNotEmpty) {
-        canvas.drawPoints(PointMode.points, points, dp);
+        canvas.drawPoints(PointMode.points, points, _roundStrokePaint);
       }
     }
     canvas.restore();
@@ -286,24 +328,17 @@ class BoardPainter extends CustomPainter {
         ? _signalIdentities[activePlayerColor]!.baseColor
         : null;
     final strokeColor = activeColor != null
-        ? activeColor.withValues(alpha: 0.35 + 0.55 * activePulse)
+        ? activeColor.withValues(alpha: 0.35 + 0.55 * aPulse)
         : const Color(0xFF0E221C);
-    final strokeWidth = activeColor != null ? 2.5 : 1.0;
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = strokeColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeWidth,
-    );
+    _strokePaint
+      ..color = strokeColor
+      ..strokeWidth = activeColor != null ? 2.5 : 1.0;
+    canvas.drawPath(path, _strokePaint);
     if (activeColor != null) {
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = activeColor.withValues(alpha: 0.18 * activePulse)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 4.5,
-      );
+      _strokePaint
+        ..color = activeColor.withValues(alpha: 0.18 * aPulse)
+        ..strokeWidth = 4.5;
+      canvas.drawPath(path, _strokePaint);
     }
   }
 
@@ -312,32 +347,27 @@ class BoardPainter extends CustomPainter {
     required bool hidden,
     double rz = 0,
   }) {
-    canvas.drawPath(
-      _quad(a, b, c, d),
-      Paint()
-        ..color = const Color(0xFF030608)
-            .withValues(alpha: hidden ? 0.85 : 0.96)
-        ..style = PaintingStyle.fill,
-    );
+    _fillPaint.color =
+        const Color(0xFF030608).withValues(alpha: hidden ? 0.85 : 0.96);
+    canvas.drawPath(_quad(a, b, c, d), _fillPaint);
     if (!hidden) {
       final edgeAlpha = (0.06 + rz.clamp(0.0, 1.0) * 0.20).clamp(0.04, 0.28);
-      final ep = Paint()
+      _strokePaint
         ..color = CyberpunkColors.amberDim.withValues(alpha: edgeAlpha * 3)
-        ..strokeWidth = 0.7
-        ..style = PaintingStyle.stroke;
-      canvas.drawLine(a, d, ep);
-      canvas.drawLine(b, c, ep);
-      canvas.drawLine(d, c, ep);
-      final tp = Paint()
+        ..strokeWidth = 0.7;
+      canvas.drawLine(a, d, _strokePaint);
+      canvas.drawLine(b, c, _strokePaint);
+      canvas.drawLine(d, c, _strokePaint);
+      _strokePaint
         ..color = CyberpunkColors.cyanDim.withValues(alpha: edgeAlpha * 1.5)
-        ..strokeWidth = 0.5
-        ..style = PaintingStyle.stroke;
-      canvas.drawLine(a, b, tp);
+        ..strokeWidth = 0.5;
+      canvas.drawLine(a, b, _strokePaint);
     }
   }
 
   void _drawTerritoryZones(Canvas canvas) {
     if (board.stones.isEmpty) return;
+    final aPulse = _effectiveActivePulse;
     final byPlayer = <StoneColor, List<Position>>{};
     for (final e in board.stones.entries) {
       byPlayer.putIfAbsent(e.value, () => []).add(e.key);
@@ -347,7 +377,7 @@ class BoardPainter extends CustomPainter {
       if (identity == null) continue;
       final color = identity.baseColor;
       final isActive = entry.key == activePlayerColor;
-      final pVal = isActive ? activePulse : 0.0;
+      final pVal = isActive ? aPulse : 0.0;
       for (final pos in entry.value) {
         final c = _proj(pos.x.toDouble(), pos.y.toDouble(), 0.005);
         // Organic radius: deterministic seed from position so halos are uneven
@@ -359,13 +389,15 @@ class BoardPainter extends CustomPainter {
         final wMul = 1.50 + aspectSeed * 0.20;
         final hMul = 0.84 + aspectSeed * 0.14;
         final baseAlpha = isActive ? 0.035 + pVal * 0.035 : 0.020;
+        _fillPaint.color = color.withValues(alpha: baseAlpha * 0.4);
         canvas.drawOval(
           Rect.fromCenter(center: c, width: radius * wMul * 1.25, height: radius * hMul * 1.25),
-          Paint()..color = color.withValues(alpha: baseAlpha * 0.4),
+          _fillPaint,
         );
+        _fillPaint.color = color.withValues(alpha: baseAlpha);
         canvas.drawOval(
           Rect.fromCenter(center: c, width: radius * wMul, height: radius * hMul),
-          Paint()..color = color.withValues(alpha: baseAlpha),
+          _fillPaint,
         );
       }
     }
@@ -375,6 +407,7 @@ class BoardPainter extends CustomPainter {
   /// Called after the board slab is fully rendered but before stone bodies.
   void _drawNodeConnections(Canvas canvas) {
     if (board.stones.isEmpty) return;
+    final aPulse = _effectiveActivePulse;
 
     // Group stones by player
     final byColor = <StoneColor, Set<Position>>{};
@@ -391,14 +424,14 @@ class BoardPainter extends CustomPainter {
       final color = identity.baseColor;
       final posSet = entry.value;
       final isActive = entry.key == activePlayerColor;
-      final pVal = isActive ? activePulse : 0.0;
+      final pVal = isActive ? aPulse : 0.0;
 
       for (final pos in posSet) {
         // Only check right (+x) and down (+y) to avoid drawing each edge twice
-        for (final nb in [
-          Position(pos.x + 1, pos.y),
-          Position(pos.x, pos.y + 1),
-        ]) {
+        for (int dir = 0; dir < 2; dir++) {
+          final nb = dir == 0
+              ? Position(pos.x + 1, pos.y)
+              : Position(pos.x, pos.y + 1);
           if (!posSet.contains(nb)) continue;
 
           final p0 = _proj(pos.x.toDouble(), pos.y.toDouble(), h);
@@ -428,34 +461,22 @@ class BoardPainter extends CustomPainter {
             ..quadraticBezierTo(ctrl.dx, ctrl.dy, p1.dx, p1.dy);
 
           // Soft glow halo without offscreen blur
-          canvas.drawPath(
-            path,
-            Paint()
-              ..color = color.withValues(alpha: isActive ? 0.08 + pVal * 0.10 : 0.04)
-              ..strokeWidth = _s * (isActive ? 0.26 : 0.16)
-              ..style = PaintingStyle.stroke
-              ..strokeCap = StrokeCap.round,
-          );
+          _roundStrokePaint
+            ..color = color.withValues(alpha: isActive ? 0.08 + pVal * 0.10 : 0.04)
+            ..strokeWidth = _s * (isActive ? 0.26 : 0.16);
+          canvas.drawPath(path, _roundStrokePaint);
 
           // Core trace
-          canvas.drawPath(
-            path,
-            Paint()
-              ..color = color.withValues(alpha: isActive ? 0.65 + pVal * 0.25 : 0.35)
-              ..strokeWidth = isActive ? 1.4 : 0.9
-              ..style = PaintingStyle.stroke
-              ..strokeCap = StrokeCap.round,
-          );
+          _roundStrokePaint
+            ..color = color.withValues(alpha: isActive ? 0.65 + pVal * 0.25 : 0.35)
+            ..strokeWidth = isActive ? 1.4 : 0.9;
+          canvas.drawPath(path, _roundStrokePaint);
 
           // Bright inner spine
-          canvas.drawPath(
-            path,
-            Paint()
-              ..color = color.withValues(alpha: isActive ? 0.85 + pVal * 0.15 : 0.45)
-              ..strokeWidth = 0.5
-              ..style = PaintingStyle.stroke
-              ..strokeCap = StrokeCap.round,
-          );
+          _roundStrokePaint
+            ..color = color.withValues(alpha: isActive ? 0.85 + pVal * 0.15 : 0.45)
+            ..strokeWidth = 0.5;
+          canvas.drawPath(path, _roundStrokePaint);
         }
       }
     }
@@ -464,48 +485,54 @@ class BoardPainter extends CustomPainter {
   void _drawTraces(Canvas canvas) {
     final n  = boardSize;
     final n1 = n - 1.0;
-    final tracePaint = Paint()
-      ..strokeWidth = 0.7
-      ..style = PaintingStyle.stroke;
-    final edgePaint = Paint()
-      ..color = CyberpunkColors.cyanDim.withValues(alpha: 0.55)
-      ..strokeWidth = 1.1
-      ..style = PaintingStyle.stroke;
+    final rng = math.Random(42);
     for (int y = 0; y < n; y++) {
       final isEdge = y == 0 || y == n - 1;
       if (isEdge) {
-        canvas.drawLine(_proj(0, y.toDouble(), 0), _proj(n1, y.toDouble(), 0), edgePaint);
+        _strokePaint
+          ..color = CyberpunkColors.cyanDim.withValues(alpha: 0.55)
+          ..strokeWidth = 1.1;
+        canvas.drawLine(
+            _proj(0, y.toDouble(), 0), _proj(n1, y.toDouble(), 0), _strokePaint);
       } else {
         final seed = (y * 7 + 3) % 13;
         final alpha = 0.22 + (seed % 5) * 0.018;
         final decayAlpha = (y % 5 == 2) ? alpha * 0.5 : alpha;
-        tracePaint.color = CyberpunkColors.cyanDim.withValues(alpha: decayAlpha);
-        _drawImperfectLine(canvas, y.toDouble(), true, tracePaint, n1);
+        _strokePaint
+          ..color = CyberpunkColors.cyanDim.withValues(alpha: decayAlpha)
+          ..strokeWidth = 0.7;
+        _drawImperfectLine(canvas, y.toDouble(), true, _strokePaint, n1, rng);
       }
     }
     for (int x = 0; x < n; x++) {
       final isEdge = x == 0 || x == n - 1;
       if (isEdge) {
-        canvas.drawLine(_proj(x.toDouble(), 0, 0), _proj(x.toDouble(), n1, 0), edgePaint);
+        _strokePaint
+          ..color = CyberpunkColors.cyanDim.withValues(alpha: 0.55)
+          ..strokeWidth = 1.1;
+        canvas.drawLine(
+            _proj(x.toDouble(), 0, 0), _proj(x.toDouble(), n1, 0), _strokePaint);
       } else {
         final seed = (x * 11 + 7) % 17;
         final alpha = 0.22 + (seed % 5) * 0.018;
         final decayAlpha = (x % 7 == 4) ? alpha * 0.45 : alpha;
-        tracePaint.color = CyberpunkColors.cyanDim.withValues(alpha: decayAlpha);
-        _drawImperfectLine(canvas, x.toDouble(), false, tracePaint, n1);
+        _strokePaint
+          ..color = CyberpunkColors.cyanDim.withValues(alpha: decayAlpha)
+          ..strokeWidth = 0.7;
+        _drawImperfectLine(canvas, x.toDouble(), false, _strokePaint, n1, rng);
       }
     }
   }
 
   void _drawImperfectLine(Canvas canvas, double idx, bool isRow,
-      Paint paint, double n1) {
+      Paint paint, double n1, math.Random rng) {
     const segs = 4;
     final step = n1 / segs;
     for (int s = 0; s < segs; s++) {
       final t0 = s * step;
       final t1 = (s + 1) * step;
-      final jitter0 = (_rng.nextDouble() - 0.5) * 0.018;
-      final jitter1 = (_rng.nextDouble() - 0.5) * 0.018;
+      final jitter0 = (rng.nextDouble() - 0.5) * 0.018;
+      final jitter1 = (rng.nextDouble() - 0.5) * 0.018;
       final Offset p0, p1;
       if (isRow) {
         p0 = _proj(t0, idx + jitter0, 0);
@@ -520,55 +547,78 @@ class BoardPainter extends CustomPainter {
 
   void _drawNetworkNodes(Canvas canvas) {
     final n = boardSize;
-    final starSet = _starPositions().toSet();
-    final nodePaint = Paint()..style = PaintingStyle.fill;
-    final ringPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.5;
+    final sPulse = _effectiveStarPulse;
+    final starSet = _starSetCache[n] ?? const <Position>{};
+    _strokePaint.strokeWidth = 0.5;
     for (int x = 0; x < n; x++) {
       for (int y = 0; y < n; y++) {
         final pos = Position(x, y);
         final c = _proj(x.toDouble(), y.toDouble(), 0.008);
         if (starSet.contains(pos)) {
-          _drawHubNode(canvas, c, nodePaint, ringPaint);
+          _drawHubNode(canvas, c, _fillPaint, _strokePaint, sPulse);
         } else {
-          nodePaint.color = CyberpunkColors.cyanDim.withValues(alpha: 0.45);
-          canvas.drawCircle(c, 1.1, nodePaint);
+          _fillPaint.color = CyberpunkColors.cyanDim.withValues(alpha: 0.45);
+          canvas.drawCircle(c, 1.1, _fillPaint);
         }
       }
     }
   }
 
-  void _drawHubNode(Canvas canvas, Offset c, Paint fill, Paint ring) {
-    final pulseR = _s * 0.12 * (0.7 + starPulse * 0.3);
+  void _drawHubNode(
+      Canvas canvas, Offset c, Paint fill, Paint ring, double sPulse) {
+    final pulseR = _s * 0.12 * (0.7 + sPulse * 0.3);
     final r      = _s * 0.060;
-    fill.color = CyberpunkColors.green.withValues(alpha: 0.04 + starPulse * 0.04);
+    fill.color = CyberpunkColors.green.withValues(alpha: 0.04 + sPulse * 0.04);
     canvas.drawCircle(c, pulseR * 2.2, fill);
-    fill.color = CyberpunkColors.green.withValues(alpha: 0.08 + starPulse * 0.08);
+    fill.color = CyberpunkColors.green.withValues(alpha: 0.08 + sPulse * 0.08);
     canvas.drawCircle(c, pulseR * 1.5, fill);
-    ring.color = CyberpunkColors.greenDim.withValues(alpha: 0.45 + starPulse * 0.35);
+    ring.color = CyberpunkColors.greenDim.withValues(alpha: 0.45 + sPulse * 0.35);
     canvas.drawCircle(c, pulseR * 1.1, ring);
-    fill.color = CyberpunkColors.green.withValues(alpha: 0.55 + starPulse * 0.40);
+    fill.color = CyberpunkColors.green.withValues(alpha: 0.55 + sPulse * 0.40);
     canvas.drawCircle(c, r, fill);
+  }
+
+  void _ensureCoordLabelCache(int n, int fontBucket, double fs) {
+    if (_cachedCoordBoardSize == n && _cachedCoordFontBucket == fontBucket) {
+      return;
+    }
+    _cachedCoordBoardSize = n;
+    _cachedCoordFontBucket = fontBucket;
+    final style = TextStyle(
+      color: CyberpunkColors.textDim.withValues(alpha: 0.55),
+      fontSize: fs,
+      fontFamily: 'monospace',
+    );
+    _cachedColLabels = List<TextPainter>.generate(n, (i) {
+      // Skip 'I' per standard Go convention (A-H then J-T).
+      final charCode = i < 8 ? 65 + i : 66 + i;
+      return TextPainter(
+        text: TextSpan(text: String.fromCharCode(charCode), style: style),
+        textDirection: TextDirection.ltr,
+      )..layout();
+    }, growable: false);
+    _cachedRowLabels = List<TextPainter>.generate(n, (i) {
+      return TextPainter(
+        text: TextSpan(text: '${i + 1}', style: style),
+        textDirection: TextDirection.ltr,
+      )..layout();
+    }, growable: false);
   }
 
   void _drawCoordLabels(Canvas canvas) {
     final n  = boardSize;
     final n1 = n - 1.0;
     final fs = (_s * 0.28).clamp(5.0, 16.0);
-    final style = TextStyle(
-      color: CyberpunkColors.textDim.withValues(alpha: 0.55),
-      fontSize: fs,
-      fontFamily: 'monospace',
-    );
+    final fontBucket = (fs * 10).round();
+    final quantizedFs = fontBucket / 10.0;
+    _ensureCoordLabelCache(n, fontBucket, quantizedFs);
+
     for (int i = 0; i < n; i++) {
-      // Skip 'I' per standard Go convention (A-H then J-T).
-      final charCode = i < 8 ? 65 + i : 66 + i;
       final lp = _proj(-0.80, i.toDouble(), 0);
-      _label(canvas, String.fromCharCode(charCode),
-          lp + Offset(-fs * 0.5, -fs * 0.5), style);
+      _cachedColLabels[i]
+          .paint(canvas, lp + Offset(-quantizedFs * 0.5, -quantizedFs * 0.5));
       final rp = _proj(n1 + 0.50, i.toDouble(), 0);
-      _label(canvas, '${i + 1}', rp + Offset(0, -fs * 0.5), style);
+      _cachedRowLabels[i].paint(canvas, rp + Offset(0, -quantizedFs * 0.5));
     }
   }
 
@@ -583,16 +633,10 @@ class BoardPainter extends CustomPainter {
       final c    = _proj(entry.key.x.toDouble(), entry.key.y.toDouble(), 0.012);
       final half = _s * 0.16;
       // Soft glow halo
-      canvas.drawCircle(
-        c,
-        half * 2.2,
-        Paint()..color = identity.baseColor.withValues(alpha: 0.06),
-      );
-      canvas.drawCircle(
-        c,
-        half * 1.4,
-        Paint()..color = identity.baseColor.withValues(alpha: 0.12),
-      );
+      _fillPaint.color = identity.baseColor.withValues(alpha: 0.06);
+      canvas.drawCircle(c, half * 2.2, _fillPaint);
+      _fillPaint.color = identity.baseColor.withValues(alpha: 0.12);
+      canvas.drawCircle(c, half * 1.4, _fillPaint);
       // Small diamond
       final path = _diamondPathBuffer
         ..reset()
@@ -601,44 +645,14 @@ class BoardPainter extends CustomPainter {
         ..lineTo(c.dx,        c.dy + half)
         ..lineTo(c.dx - half * 0.7, c.dy)
         ..close();
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = identity.baseColor.withValues(alpha: 0.70)
-          ..style = PaintingStyle.fill,
-      );
+      _fillPaint.color = identity.baseColor.withValues(alpha: 0.70);
+      canvas.drawPath(path, _fillPaint);
     }
-  }
-
-  void _label(Canvas canvas, String text, Offset offset, TextStyle style) {
-    (TextPainter(
-      text: TextSpan(text: text, style: style),
-      textDirection: TextDirection.ltr,
-    )..layout())
-        .paint(canvas, offset);
-  }
-
-  List<Position> _starPositions() {
-    if (boardSize == 19) {
-      const p = [3, 9, 15];
-      return [for (final x in p) for (final y in p) Position(x, y)];
-    }
-    if (boardSize == 13) {
-      const p = [3, 6, 9];
-      return [for (final x in p) for (final y in p) Position(x, y)];
-    }
-    if (boardSize == 9) {
-      return const [
-        Position(2, 2), Position(6, 2),
-        Position(4, 4),
-        Position(2, 6), Position(6, 6),
-      ];
-    }
-    return const [];
   }
 
   void _drawStones(Canvas canvas) {
     if (board.stones.isEmpty) return;
+    final aPulse = _effectiveActivePulse;
     final sorted = board.stones.entries.toList()
       ..sort((a, b) {
         double rz(Position p) =>
@@ -646,11 +660,12 @@ class BoardPainter extends CustomPainter {
         return rz(a.key).compareTo(rz(b.key));
       });
     for (final e in sorted) {
-      _drawNode(canvas, e.key, e.value, e.key == lastPlaced);
+      _drawNode(canvas, e.key, e.value, e.key == lastPlaced, aPulse);
     }
   }
 
-  void _drawNode(Canvas canvas, Position pos, StoneColor sc, bool isLast) {
+  void _drawNode(Canvas canvas, Position pos, StoneColor sc, bool isLast,
+      double aPulse) {
     final identity = _signalIdentities[sc]!;
     final color    = identity.baseColor;
     final dimColor = identity.dimColor;
@@ -663,40 +678,45 @@ class BoardPainter extends CustomPainter {
     final cBot = _proj(bx, by, 0);
 
     // Coverage shadow (2 concentric ovals for soft falloff without blur)
+    _fillPaint.color = dimColor.withValues(alpha: 0.18);
     canvas.drawOval(
       Rect.fromCenter(center: cBot, width: r * 3.4 * _s, height: r * 1.9 * _s),
-      Paint()..color = dimColor.withValues(alpha: 0.18),
+      _fillPaint,
     );
+    _fillPaint.color = dimColor.withValues(alpha: 0.35);
     canvas.drawOval(
       Rect.fromCenter(center: cBot, width: r * 2.8 * _s, height: r * 1.5 * _s),
-      Paint()..color = dimColor.withValues(alpha: 0.35),
+      _fillPaint,
     );
 
     // Signal glow — ONLY active turn player's stones shine and pulse with light (soft shade glow)
     if (isActive) {
-      final glowAlpha = 0.12 + activePulse * 0.20;
+      final glowAlpha = 0.12 + aPulse * 0.20;
+      _fillPaint.color = color.withValues(alpha: glowAlpha * 0.4);
       canvas.drawOval(
         Rect.fromCenter(
             center: cTop,
             width: identity.glowRadius * 3.2 * _s,
             height: identity.glowRadius * 1.8 * _s),
-        Paint()..color = color.withValues(alpha: glowAlpha * 0.4),
+        _fillPaint,
       );
+      _fillPaint.color = color.withValues(alpha: glowAlpha);
       canvas.drawOval(
         Rect.fromCenter(
             center: cTop,
             width: identity.glowRadius * 2.2 * _s,
             height: identity.glowRadius * 1.3 * _s),
-        Paint()..color = color.withValues(alpha: glowAlpha),
+        _fillPaint,
       );
     } else {
       // Non-active player stones get a subtle static non-pulsing background halo
+      _fillPaint.color = color.withValues(alpha: 0.05);
       canvas.drawOval(
         Rect.fromCenter(
             center: cTop,
             width: identity.glowRadius * 2.0 * _s,
             height: identity.glowRadius * 1.2 * _s),
-        Paint()..color = color.withValues(alpha: 0.05),
+        _fillPaint,
       );
     }
 
@@ -720,24 +740,18 @@ class BoardPainter extends CustomPainter {
     ]..sort((a, b) => a.rz.compareTo(b.rz));
 
     for (final f in faceDefs) {
-      canvas.drawPath(
-        _quad(f.a, f.b, f.c, f.d),
-        Paint()
-          ..color = color.withValues(alpha: f.al)
-          ..style = PaintingStyle.fill,
-      );
+      _fillPaint.color = color.withValues(alpha: f.al);
+      canvas.drawPath(_quad(f.a, f.b, f.c, f.d), _fillPaint);
     }
 
     _drawNodeTopFace(canvas, sc, identity, bx, by, h, r, color, cTop, isLast,
         nH, eH, sH, wH, isActive);
 
     // Center node dot — active stone pulses brightly; non-active stone is static and dim
-    final coreR = _s * 0.10 * (isActive ? (0.8 + activePulse * 0.3) : 0.7);
-    final coreAlpha = isActive ? (0.80 + activePulse * 0.20) : 0.45;
-    canvas.drawCircle(
-        cTop,
-        coreR,
-        Paint()..color = color.withValues(alpha: coreAlpha));
+    final coreR = _s * 0.10 * (isActive ? (0.8 + aPulse * 0.3) : 0.7);
+    final coreAlpha = isActive ? (0.80 + aPulse * 0.20) : 0.45;
+    _fillPaint.color = color.withValues(alpha: coreAlpha);
+    canvas.drawCircle(cTop, coreR, _fillPaint);
   }
 
   void _drawNodeTopFace(
@@ -752,49 +766,44 @@ class BoardPainter extends CustomPainter {
     bool isActive,
   ) {
     final topPath = _quad(nH, eH, sH, wH);
-    canvas.drawPath(topPath,
-        Paint()..color = CyberpunkColors.boardBackground..style = PaintingStyle.fill);
+    _fillPaint.color = CyberpunkColors.boardBackground;
+    canvas.drawPath(topPath, _fillPaint);
 
     final strokeAlpha = isActive ? 0.90 : 0.45;
     switch (identity.nodeShape) {
       case 0: // Diamond — P1
-        canvas.drawPath(topPath,
-            Paint()
-              ..color = color.withValues(alpha: strokeAlpha)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = isActive ? 1.0 : 0.7);
+        _strokePaint
+          ..color = color.withValues(alpha: strokeAlpha)
+          ..strokeWidth = isActive ? 1.0 : 0.7;
+        canvas.drawPath(topPath, _strokePaint);
         break;
       case 1: // Hexagonal — P2
         final hex = _hexPath(cTop, _s * r * 0.82);
-        canvas.drawPath(hex,
-            Paint()
-              ..color = color.withValues(alpha: strokeAlpha)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = isActive ? 0.9 : 0.6);
+        _strokePaint
+          ..color = color.withValues(alpha: strokeAlpha)
+          ..strokeWidth = isActive ? 0.9 : 0.6;
+        canvas.drawPath(hex, _strokePaint);
         break;
       case 2: // Cross terminal — P3
         _drawCrossTerminal(canvas, cTop, _s * r * 0.75, color.withValues(alpha: strokeAlpha));
         break;
       case 3: // Square — P4
         final sq = _squarePath(cTop, _s * r * 0.70);
-        canvas.drawPath(sq,
-            Paint()
-              ..color = color.withValues(alpha: strokeAlpha)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = isActive ? 0.9 : 0.6);
+        _strokePaint
+          ..color = color.withValues(alpha: strokeAlpha)
+          ..strokeWidth = isActive ? 0.9 : 0.6;
+        canvas.drawPath(sq, _strokePaint);
         break;
     }
 
     if (isLast) {
-      canvas.drawPath(
-        topPath,
-        Paint()
-          ..color = Colors.white.withValues(alpha: 0.20)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4,
-      );
-      canvas.drawCircle(cTop, _s * r * 0.12,
-          Paint()..color = Colors.white.withValues(alpha: 0.55));
+      final lastTopPath = _quad(nH, eH, sH, wH);
+      _strokePaint
+        ..color = Colors.white.withValues(alpha: 0.20)
+        ..strokeWidth = 1.4;
+      canvas.drawPath(lastTopPath, _strokePaint);
+      _fillPaint.color = Colors.white.withValues(alpha: 0.55);
+      canvas.drawCircle(cTop, _s * r * 0.12, _fillPaint);
     }
   }
 
@@ -817,17 +826,20 @@ class BoardPainter extends CustomPainter {
   }
 
   void _drawCrossTerminal(Canvas canvas, Offset c, double r, Color color) {
-    final paint = Paint()
+    _strokePaint
       ..color = color.withValues(alpha: 0.90)
-      ..strokeWidth = 1.0
-      ..style = PaintingStyle.stroke;
-    canvas.drawLine(Offset(c.dx - r, c.dy), Offset(c.dx + r, c.dy), paint);
-    canvas.drawLine(Offset(c.dx, c.dy - r * 0.6), Offset(c.dx, c.dy + r * 0.6), paint);
-    paint.color = color.withValues(alpha: 0.55);
-    paint.strokeWidth = 0.6;
+      ..strokeWidth = 1.0;
+    canvas.drawLine(Offset(c.dx - r, c.dy), Offset(c.dx + r, c.dy), _strokePaint);
+    canvas.drawLine(
+        Offset(c.dx, c.dy - r * 0.6), Offset(c.dx, c.dy + r * 0.6), _strokePaint);
+    _strokePaint
+      ..color = color.withValues(alpha: 0.55)
+      ..strokeWidth = 0.6;
     final t = r * 0.35;
-    canvas.drawLine(Offset(c.dx - r, c.dy - t), Offset(c.dx - r, c.dy + t), paint);
-    canvas.drawLine(Offset(c.dx + r, c.dy - t), Offset(c.dx + r, c.dy + t), paint);
+    canvas.drawLine(
+        Offset(c.dx - r, c.dy - t), Offset(c.dx - r, c.dy + t), _strokePaint);
+    canvas.drawLine(
+        Offset(c.dx + r, c.dy - t), Offset(c.dx + r, c.dy + t), _strokePaint);
   }
 
   Path _squarePath(Offset center, double half) {
@@ -837,24 +849,26 @@ class BoardPainter extends CustomPainter {
   }
 
   void _drawFlicker(Canvas canvas, Size size) {
-    if (flickerAlpha < 0.01) return;
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, size.width, size.height),
-      Paint()..color = Colors.black.withValues(alpha: flickerAlpha * 0.055),
-    );
+    final alpha = _effectiveFlickerAlpha;
+    if (alpha < 0.01) return;
+    _fillPaint.color = Colors.black.withValues(alpha: alpha * 0.055);
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), _fillPaint);
   }
 
   @override
   bool shouldRepaint(BoardPainter old) =>
-      old.board             != board             ||
-      old.lastPlaced        != lastPlaced        ||
-      old.starPulse         != starPulse         ||
-      old.packetPhase       != packetPhase       ||
-      old.flickerAlpha      != flickerAlpha      ||
-      old.azimuth           != azimuth           ||
-      old.elevation         != elevation         ||
-      old.zoom              != zoom              ||
-      old.activePlayerColor != activePlayerColor ||
-      old.activePulse       != activePulse       ||
-      old.scoringTerritory  != scoringTerritory;
+      old.board                  != board                  ||
+      old.boardSize              != boardSize              ||
+      old.lastPlaced             != lastPlaced             ||
+      old.starPulse              != starPulse              ||
+      old.flickerAlpha           != flickerAlpha           ||
+      old.starPulseListenable    != starPulseListenable    ||
+      old.activePulseListenable  != activePulseListenable  ||
+      old.flickerAlphaListenable != flickerAlphaListenable ||
+      old.azimuth                != azimuth                ||
+      old.elevation              != elevation              ||
+      old.zoom                   != zoom                   ||
+      old.activePlayerColor      != activePlayerColor      ||
+      old.activePulse            != activePulse            ||
+      old.scoringTerritory       != scoringTerritory;
 }

@@ -16,6 +16,7 @@ import 'connected_player.dart';
 /// actions.
 class LanClientService implements IGameTransport {
   Socket? _socket;
+  StreamSubscription<List<int>>? _socketSub;
   final StringBuffer _buf = StringBuffer();
 
   // ── Keepalive ────────────────────────────────────────────────────────────
@@ -81,6 +82,8 @@ class LanClientService implements IGameTransport {
     // The provider always creates a fresh LanClientService before calling
     // connect(), so controllers are already open and subscriptions are already
     // attached — destroying them here would break those subscriptions.
+    await _socketSub?.cancel();
+    _socketSub = null;
     if (_socket != null) {
       await _socket!.close();
       _socket = null;
@@ -91,28 +94,26 @@ class LanClientService implements IGameTransport {
     _socket = await Socket.connect(hostAddress, tcpPort,
         timeout: const Duration(seconds: 5));
 
-    _socket!.listen(
+    _socketSub = _socket!.listen(
       _onData,
       onDone: () {
         _socket = null;
+        _socketSub = null;
         _pingTimer?.cancel();
         _pingTimer = null;
-        if (!_disposed) {
+        if (!_disposed && !_logCtrl.isClosed) {
           _logCtrl.add('DISCONNECTED — RECONNECTING...');
           _scheduleReconnect();
-        } else {
-          _logCtrl.add('DISCONNECTED');
         }
       },
       onError: (e) {
         _socket = null;
+        _socketSub = null;
         _pingTimer?.cancel();
         _pingTimer = null;
-        if (!_disposed) {
+        if (!_disposed && !_logCtrl.isClosed) {
           _logCtrl.add('TCP_ERROR: $e — RECONNECTING...');
           _scheduleReconnect();
-        } else {
-          _errorCtrl.add('TCP_ERROR: $e');
         }
       },
       cancelOnError: true,
@@ -180,8 +181,9 @@ class LanClientService implements IGameTransport {
   // ── Incoming data ─────────────────────────────────────────────────────────
 
   /// Maximum bytes buffered before treating the connection as hostile and
-  /// dropping it — mirrors the host-side _kMaxLanMessageBytes guard.
-  static const _kMaxBufBytes = 8192;
+  /// dropping it — matches host-side and Wired server 64 KB limits so 19×19
+  /// GameState snapshots never overflow the buffer.
+  static const _kMaxBufBytes = 65536;
 
   void _onData(List<int> data) {
     _buf.write(utf8.decode(data, allowMalformed: true));
@@ -272,13 +274,15 @@ class LanClientService implements IGameTransport {
     _disposed = true;
     _pingTimer?.cancel();
     _pingTimer = null;
+    await _socketSub?.cancel();
+    _socketSub = null;
     await _socket?.close();
     _socket = null;
     _buf.clear();
     _players.clear();
-    await _stateCtrl.close();
-    await _logCtrl.close();
-    await _errorCtrl.close();
-    await _playersCtrl.close();
+    if (!_stateCtrl.isClosed) await _stateCtrl.close();
+    if (!_logCtrl.isClosed) await _logCtrl.close();
+    if (!_errorCtrl.isClosed) await _errorCtrl.close();
+    if (!_playersCtrl.isClosed) await _playersCtrl.close();
   }
 }

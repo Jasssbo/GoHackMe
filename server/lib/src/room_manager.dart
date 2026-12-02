@@ -8,12 +8,15 @@ import 'game_room.dart';
 /// Rooms are created on demand when a player issues [joinRoom] with an
 /// unknown [roomId].  Rooms are reaped after [_kRoomTimeout] of inactivity.
 class RoomManager {
-  RoomManager();
+  RoomManager({this.maxRooms = _kDefaultMaxRooms});
 
   static const _kRoomTimeout = Duration(hours: 2);
 
-  /// Hard cap on concurrent rooms to prevent memory-exhaustion DoS.
-  static const _kMaxRooms = 50;
+  /// Default hard cap on concurrent rooms to prevent memory-exhaustion DoS.
+  static const _kDefaultMaxRooms = 50;
+
+  /// Hard cap on concurrent rooms for this manager instance.
+  final int maxRooms;
 
   final _rooms = HashMap<String, GameRoom>();
   final _reapTimers = HashMap<String, Timer>();
@@ -22,10 +25,10 @@ class RoomManager {
 
   /// Returns the room for [roomId], creating it if it doesn't exist.
   ///
-  /// Returns null if the server has hit [_kMaxRooms] and the room is new.
+  /// Returns null if the server has hit [maxRooms] and the room is new.
   GameRoom? getOrCreate(String roomId, {required int boardSize}) {
     if (_rooms.containsKey(roomId)) return _rooms[roomId];
-    if (_rooms.length >= _kMaxRooms) return null; // server at capacity
+    if (_rooms.length >= maxRooms) return null; // server at capacity
     final room = GameRoom(
       id: roomId,
       boardSize: boardSize,

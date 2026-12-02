@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../performance/performance_provider.dart';
 import '../theme/cyberpunk_colors.dart';
 
 // ── GlitchOverlay ─────────────────────────────────────────────────────────
@@ -9,9 +12,13 @@ import '../theme/cyberpunk_colors.dart';
 /// Wraps [child] in a persistent CRT scanline layer and fires periodic
 /// glitch-strip bursts (chromatic-aberration-style displaced bars).
 ///
+/// Respects [performanceModeProvider]: when [PerformanceMode.powerSave] is
+/// active, ambient periodic glitch bursts are paused so the GPU can idle at
+/// 0 FPS. All decorative overlay layers are wrapped in [ExcludeSemantics].
+///
 /// Optionally accepts a [burstSignal] — increment its value to trigger an
 /// immediate high-intensity burst (e.g. on attack).
-class GlitchOverlay extends StatefulWidget {
+class GlitchOverlay extends ConsumerStatefulWidget {
   final Widget child;
 
   /// Incrementing this notifier fires an immediate burst.
@@ -20,12 +27,13 @@ class GlitchOverlay extends StatefulWidget {
   const GlitchOverlay({super.key, required this.child, this.burstSignal});
 
   @override
-  State<GlitchOverlay> createState() => _GlitchOverlayState();
+  ConsumerState<GlitchOverlay> createState() => _GlitchOverlayState();
 }
 
-class _GlitchOverlayState extends State<GlitchOverlay>
+class _GlitchOverlayState extends ConsumerState<GlitchOverlay>
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
+  Timer? _ambientTimer;
   List<_Strip> _strips = const [];
   final _rng = math.Random();
 
@@ -57,6 +65,9 @@ class _GlitchOverlayState extends State<GlitchOverlay>
   /// Fires when the user launches an attack — an intense immediate burst.
   void _onAttackBurst() {
     if (!mounted) return;
+    if (ref.read(performanceModeProvider) == PerformanceMode.powerSave) {
+      return;
+    }
     setState(() {
       _strips = List.generate(5 + _rng.nextInt(4), (_) {
         final isCyan = _rng.nextBool();
@@ -64,8 +75,8 @@ class _GlitchOverlayState extends State<GlitchOverlay>
           y: _rng.nextDouble(),
           h: 0.008 + _rng.nextDouble() * 0.030,
           dx: (_rng.nextDouble() - 0.5) * 55,
-            color: isCyan ? CyberpunkColors.cyan : CyberpunkColors.amber,
-            alpha: 0.18 + _rng.nextDouble() * 0.28,
+          color: isCyan ? CyberpunkColors.cyan : CyberpunkColors.amber,
+          alpha: 0.18 + _rng.nextDouble() * 0.28,
         );
       });
     });
@@ -73,9 +84,17 @@ class _GlitchOverlayState extends State<GlitchOverlay>
   }
 
   void _schedule() {
+    _ambientTimer?.cancel();
+    if (!mounted) return;
+    if (ref.read(performanceModeProvider) == PerformanceMode.powerSave) {
+      return;
+    }
     final ms = 1400 + _rng.nextInt(4500);
-    Future.delayed(Duration(milliseconds: ms), () {
+    _ambientTimer = Timer(Duration(milliseconds: ms), () {
       if (!mounted) return;
+      if (ref.read(performanceModeProvider) == PerformanceMode.powerSave) {
+        return;
+      }
       setState(() {
         _strips = List.generate(2 + _rng.nextInt(4), (_) {
           final isCyan = _rng.nextBool();
@@ -94,6 +113,7 @@ class _GlitchOverlayState extends State<GlitchOverlay>
 
   @override
   void dispose() {
+    _ambientTimer?.cancel();
     widget.burstSignal?.removeListener(_onAttackBurst);
     _ctrl.dispose();
     super.dispose();
@@ -101,29 +121,45 @@ class _GlitchOverlayState extends State<GlitchOverlay>
 
   @override
   Widget build(BuildContext context) {
+    final perfMode = ref.watch(performanceModeProvider);
+    ref.listen<PerformanceMode>(performanceModeProvider, (prev, next) {
+      if (next == PerformanceMode.powerSave) {
+        _ambientTimer?.cancel();
+        _ctrl.stop();
+        if (_strips.isNotEmpty) setState(() => _strips = const []);
+      } else if (prev == PerformanceMode.powerSave &&
+          next == PerformanceMode.high) {
+        _schedule();
+      }
+    });
+
     return Stack(
       fit: StackFit.passthrough,
       children: [
         widget.child,
-        // ── Always-on: scanlines ────────────────────────────────────────
-        const IgnorePointer(
-          child: RepaintBoundary(
-            child: CustomPaint(
-              size: Size.infinite,
-              painter: _ScanlinePainter(),
+        // ── Always-on: scanlines (decorative, excluded from semantics) ───
+        const ExcludeSemantics(
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: CustomPaint(
+                size: Size.infinite,
+                painter: _ScanlinePainter(),
+              ),
             ),
           ),
         ),
-        // ── Timed: glitch strips ────────────────────────────────────────
-        if (_strips.isNotEmpty)
-          IgnorePointer(
-            child: AnimatedBuilder(
-              animation: _ctrl,
-              builder: (_, __) => CustomPaint(
-                size: Size.infinite,
-                painter: _GlitchPainter(
-                  strips: _strips,
-                  t: _ctrl.value,
+        // ── Timed: glitch strips (disabled in powerSave for 0-FPS idle) ──
+        if (perfMode == PerformanceMode.high && _strips.isNotEmpty)
+          ExcludeSemantics(
+            child: IgnorePointer(
+              child: AnimatedBuilder(
+                animation: _ctrl,
+                builder: (_, __) => CustomPaint(
+                  size: Size.infinite,
+                  painter: _GlitchPainter(
+                    strips: _strips,
+                    t: _ctrl.value,
+                  ),
                 ),
               ),
             ),

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:go_engine/go_engine.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -76,8 +77,18 @@ class SavedGame {
 /// `<saveId>.json` so they can be deleted independently.
 class SavedGameService {
   static const _dirName = 'saved_games';
+  static int _lastSaveMs = 0;
+
+  /// Optional directory provider override for isolated unit tests.
+  @visibleForTesting
+  static Future<Directory> Function()? directoryOverride;
 
   static Future<Directory> _dir() async {
+    if (directoryOverride != null) {
+      final dir = await directoryOverride!();
+      if (!await dir.exists()) await dir.create(recursive: true);
+      return dir;
+    }
     final base = await getApplicationSupportDirectory();
     final dir = Directory('${base.path}/$_dirName');
     if (!await dir.exists()) await dir.create(recursive: true);
@@ -90,7 +101,10 @@ class SavedGameService {
     required int saverPlayerIndex,
     required String label,
   }) async {
-    final id = DateTime.now().millisecondsSinceEpoch.toString();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final uniqueMs = nowMs > _lastSaveMs ? nowMs : _lastSaveMs + 1;
+    _lastSaveMs = uniqueMs;
+    final id = uniqueMs.toString();
     final saved = SavedGame(
       saveId: id,
       label: label,

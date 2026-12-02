@@ -64,6 +64,8 @@ class WiredServerService implements IGameTransport {
 
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
+  Timer? _wakeTimer;
+  Timer? _reconnectTimer;
   bool _disposed = false;
   int _reconnectAttempts = 0;
   int _wakeAttempts = 0;
@@ -122,12 +124,12 @@ class WiredServerService implements IGameTransport {
     await _openSocket();
   }
 
-  Future<void> _openSocket() async {
+  Future<bool> _openSocket() async {
     final base = AppConfig.wiredServerUrl;
     // Guard against unconfigured server URL.
     if (base.isEmpty) {
       _errorCtrl.add('INVALID_SERVER_URL');
-      return;
+      return false;
     }
     // Convert http(s):// → ws(s)://.
     // Reject plain HTTP for non-localhost hosts: internet-facing Wired
@@ -135,13 +137,13 @@ class WiredServerService implements IGameTransport {
     final baseUri = Uri.tryParse(base);
     if (baseUri == null) {
       _errorCtrl.add('INVALID_SERVER_URL');
-      return;
+      return false;
     }
     final isLocalhost =
         baseUri.host == 'localhost' || baseUri.host == '127.0.0.1';
     if (baseUri.scheme == 'http' && !isLocalhost) {
       _errorCtrl.add('INSECURE_SERVER_URL');
-      return;
+      return false;
     }
     final wsScheme = baseUri.scheme == 'https' ? 'wss' : 'ws';
     final uri = baseUri.replace(scheme: wsScheme, path: '/ws');
@@ -156,18 +158,22 @@ class WiredServerService implements IGameTransport {
       await _channel?.sink.close();
       _channel = null;
       // Only show the "waking up" UX for the initial connection to a potentially
-      // sleeping Render.com server.  Mid-game reconnects use the existing path.
-      if (!_disposed && !_hasConnectedOnce && _wakeAttempts < _kMaxWakeAttempts) {
-        _wakeAttempts++;
-        _logCtrl.add('WAKE_ATTEMPT: $_wakeAttempts/$_kMaxWakeAttempts');
-        _errorCtrl.add('WAKING_UP');
-        Future.delayed(const Duration(seconds: 5), () {
-          if (!_disposed) _openSocket();
-        });
-      } else {
-        _errorCtrl.add('CONNECTION_FAILED');
+      // sleeping Render.com server.  Mid-game reconnects are driven by
+      // _scheduleReconnect() up to _kMaxReconnectAttempts.
+      if (!_hasConnectedOnce) {
+        if (!_disposed && _wakeAttempts < _kMaxWakeAttempts) {
+          _wakeAttempts++;
+          _logCtrl.add('WAKE_ATTEMPT: $_wakeAttempts/$_kMaxWakeAttempts');
+          _errorCtrl.add('WAKING_UP');
+          _wakeTimer?.cancel();
+          _wakeTimer = Timer(const Duration(seconds: 5), () {
+            if (!_disposed) _openSocket();
+          });
+        } else {
+          _errorCtrl.add('CONNECTION_FAILED');
+        }
       }
-      return;
+      return false;
     }
     _hasConnectedOnce = true;
     _wakeAttempts = 0;
@@ -192,6 +198,7 @@ class WiredServerService implements IGameTransport {
     ).toJsonString());
 
     _logCtrl.add('UPLINK_ESTABLISHED');
+    return true;
   }
 
   // ── Incoming messages ─────────────────────────────────────────────────────
@@ -276,17 +283,20 @@ class WiredServerService implements IGameTransport {
   }
 
   void _onDone() {
-    _logCtrl.add('DISCONNECTED');
-    if (!_disposed) _scheduleReconnect();
+    if (_disposed) return;
+    if (!_logCtrl.isClosed) _logCtrl.add('DISCONNECTED');
+    _scheduleReconnect();
   }
 
   void _onWsError(Object e) {
-    _logCtrl.add('WS_ERROR: $e');
-    if (!_disposed) _scheduleReconnect();
+    if (_disposed) return;
+    if (!_logCtrl.isClosed) _logCtrl.add('WS_ERROR: $e');
+    _scheduleReconnect();
   }
 
   void _scheduleReconnect() {
-    if (_disposed || _reconnectAttempts >= _kMaxReconnectAttempts) {
+    if (_disposed || _reconnectTimer?.isActive == true) return;
+    if (_reconnectAttempts >= _kMaxReconnectAttempts) {
       _errorCtrl.add('SERVER_DISCONNECTED');
       return;
     }
@@ -298,16 +308,17 @@ class WiredServerService implements IGameTransport {
     _reconnectAttempts++;
     _logCtrl
         .add('RECONNECT_ATTEMPT: $_reconnectAttempts/$_kMaxReconnectAttempts');
-    Future.delayed(Duration(seconds: _reconnectAttempts * 3), () async {
+    _reconnectTimer = Timer(Duration(seconds: _reconnectAttempts * 3), () async {
       if (_disposed) return;
-      try {
-        await _sub?.cancel();
-        await _channel?.sink.close();
-        _channel = null;
-        _sub = null;
-        await _openSocket();
+      await _sub?.cancel();
+      await _channel?.sink.close();
+      _channel = null;
+      _sub = null;
+      final connected = await _openSocket();
+      if (_disposed) return;
+      if (connected) {
         _reconnectAttempts = 0;
-      } catch (_) {
+      } else {
         _scheduleReconnect();
       }
     });
@@ -335,6 +346,10 @@ class WiredServerService implements IGameTransport {
   @override
   Future<void> dispose() async {
     _disposed = true;
+    _wakeTimer?.cancel();
+    _wakeTimer = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     await _sub?.cancel();
     await _channel?.sink.close();
     _channel = null;
@@ -343,6 +358,7 @@ class WiredServerService implements IGameTransport {
     if (!_logCtrl.isClosed) await _logCtrl.close();
     if (!_errorCtrl.isClosed) await _errorCtrl.close();
     if (!_playersCtrl.isClosed) await _playersCtrl.close();
+    if (!_turnTsCtrl.isClosed) await _turnTsCtrl.close();
   }
 
   // ── Static helpers ────────────────────────────────────────────────────────

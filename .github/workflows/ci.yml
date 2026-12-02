@@ -6,12 +6,25 @@ on:
   pull_request:
     branches: ["main"]
 
+permissions:
+  contents: read
+
 # Cancel any in-flight run for the same ref so pushes don't queue up.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # ── Zero-Data Privacy & Secret Hygiene ────────────────────────────────────
+  privacy-audit:
+    name: "Privacy & secret hygiene"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run privacy & secret hygiene audit
+        run: bash .agent/skills/privacy-and-release/scripts/privacy_audit.sh
+
   # ── Pure-Dart engine ──────────────────────────────────────────────────────
   engine:
     name: "Engine — analyze & test"
@@ -47,6 +60,12 @@ jobs:
         with:
           sdk: stable
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-server-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.lock', 'server/pubspec.lock') }}
+          restore-keys: pub-server-${{ runner.os }}-
+
       # go_engine is a local path dependency — resolve it first.
       - name: Install engine dependencies
         run: dart pub get
@@ -76,6 +95,12 @@ jobs:
         with:
           channel: stable
           cache: true      # cache Flutter SDK between runs
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-app-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.lock', 'app/pubspec.lock') }}
+          restore-keys: pub-app-${{ runner.os }}-
 
       - name: Install dependencies
         run: flutter pub get

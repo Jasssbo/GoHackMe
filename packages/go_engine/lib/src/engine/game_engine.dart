@@ -288,8 +288,11 @@ class GameEngine {
     );
 
     // PATCH intercept: block one incoming attack if the target is shielded.
-    // patch does not intercept itself (it's self-applied, no real target).
+    // Self-applied / broadcast attacks (where attacker targets self, such as
+    // PATCH, BACKDOOR, KNIGHTS_EYE, PSYCHE) must never consume the attacker's
+    // own PATCH shield.
     if (action.type != AttackType.patch &&
+        action.targetPlayerId != action.attackerPlayerId &&
         AttackSystem.isPatched(costDeducted, action.targetPlayerId)) {
       final blocked =
           AttackSystem.consumePatch(costDeducted, action.targetPlayerId);

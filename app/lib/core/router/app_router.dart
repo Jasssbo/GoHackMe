@@ -3,7 +3,6 @@ import 'package:go_engine/go_engine.dart';
 
 import '../../features/auth/screens/auth_screen.dart';
 import '../../features/board/screens/demo_screen.dart';
-import '../../features/board/screens/game_screen.dart';
 import '../../features/board/screens/hardcore_screen.dart';
 import '../../features/board/screens/lan_game_screen.dart';
 import '../../features/board/screens/lan_join_screen.dart';
@@ -19,7 +18,6 @@ import '../../services/saved_game_service.dart';
 abstract class Routes {
   static const auth = '/';
   static const lobby = '/lobby';
-  static const game = '/game/:roomId';
   static const solo = '/solo';
   static const lanHost = '/lan/host';
   static const lanJoin = '/lan/join';
@@ -30,8 +28,18 @@ abstract class Routes {
   static const resumeGame = '/resume';
   static const demo = '/demo';
   static const hardcore = '/hardcore';
+}
 
-  static String gamePath(String roomId) => '/game/$roomId';
+/// Parses a serialized [BotDifficulty] name from route extras.
+///
+/// Accepts `'beginner'`, `'intermediate'`, and `'advanced'` (case-insensitive),
+/// falling back to [BotDifficulty.intermediate] for null or unknown values.
+BotDifficulty parseBotDifficulty(String? raw) {
+  final normalized = raw?.trim().toLowerCase();
+  for (final d in BotDifficulty.values) {
+    if (d.name == normalized) return d;
+  }
+  return BotDifficulty.intermediate;
 }
 
 final appRouter = GoRouter(
@@ -48,28 +56,11 @@ final appRouter = GoRouter(
       builder: (context, state) => const LobbyScreen(),
     ),
     GoRoute(
-      path: Routes.game,
-      name: 'game',
-      builder: (context, state) {
-        final roomId = state.pathParameters['roomId']!;
-        final extras = state.extra as Map<String, dynamic>?;
-        return GameScreen(
-          roomId: roomId,
-          boardSize: (extras?['boardSize'] as int?) ?? 19,
-          maxPlayers: (extras?['maxPlayers'] as int?) ?? 2,
-          serverUrl: (extras?['serverUrl'] as String?) ?? 'ws://localhost:8080/ws',
-        );
-      },
-    ),
-    GoRoute(
       path: Routes.solo,
       name: 'solo',
       builder: (context, state) {
         final extras = state.extra as Map<String, dynamic>?;
-        final diffStr = extras?['difficulty'] as String? ?? 'intermediate';
-        final difficulty = diffStr == 'beginner'
-            ? BotDifficulty.beginner
-            : BotDifficulty.intermediate;
+        final difficulty = parseBotDifficulty(extras?['difficulty'] as String?);
         return LocalGameScreen(
           boardSize: (extras?['boardSize'] as int?) ?? 9,
           difficulty: difficulty,
@@ -149,10 +140,7 @@ final appRouter = GoRouter(
       name: 'hardcore',
       builder: (context, state) {
         final extras = state.extra as Map<String, dynamic>?;
-        final diffStr = extras?['difficulty'] as String? ?? 'intermediate';
-        final difficulty = diffStr == 'beginner'
-            ? BotDifficulty.beginner
-            : BotDifficulty.intermediate;
+        final difficulty = parseBotDifficulty(extras?['difficulty'] as String?);
         return HardcoreScreen(
           boardSize: (extras?['boardSize'] as int?) ?? 9,
           difficulty: difficulty,

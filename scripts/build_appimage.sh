@@ -17,7 +17,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 BUNDLE_DIR="$REPO_ROOT/app/build/linux/x64/release/bundle"
 APPDIR="$REPO_ROOT/build/AppDir"
 OUT_DIR="$REPO_ROOT/build"
-ICON_SRC="$REPO_ROOT/app/web/icons/Icon-512.png"
+ICON_256_SRC="$REPO_ROOT/app/assets/images/app_icon_256.png"
+ICON_512_SRC="$REPO_ROOT/app/web/icons/Icon-512.png"
 FINAL="$OUT_DIR/GoHackMe-x86_64.AppImage"
 
 # ── Parse args ────────────────────────────────────────────────────────────────
@@ -43,17 +44,20 @@ fi
 # ── Step 2: Build AppDir ──────────────────────────────────────────────────────
 echo "[2/4] Setting up AppDir..."
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/lib" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+mkdir -p "$APPDIR/lib" \
+         "$APPDIR/usr/share/icons/hicolor/256x256/apps" \
+         "$APPDIR/usr/share/icons/hicolor/512x512/apps"
 
 # Mirror the exact Flutter bundle layout (binary, data/, lib/ at the same level).
 # Flutter's embedder resolves libapp.so as ./lib/libapp.so relative to the binary.
 cp "$BUNDLE_DIR/gohackme"   "$APPDIR/gohackme"
 cp -r "$BUNDLE_DIR/data"    "$APPDIR/data"
-cp "$BUNDLE_DIR/lib/"*.so   "$APPDIR/lib/"     # libapp.so, libflutter_linux_gtk.so, libwebrtc.so ...
+cp "$BUNDLE_DIR/lib/"*.so   "$APPDIR/lib/"     # libapp.so, libflutter_linux_gtk.so, plugin libs
 
 # Icon + desktop
-cp "$ICON_SRC"                               "$APPDIR/gohackme.png"
-cp "$ICON_SRC"                               "$APPDIR/usr/share/icons/hicolor/256x256/apps/gohackme.png"
+cp "$ICON_256_SRC"                           "$APPDIR/gohackme.png"
+cp "$ICON_256_SRC"                           "$APPDIR/usr/share/icons/hicolor/256x256/apps/gohackme.png"
+cp "$ICON_512_SRC"                           "$APPDIR/usr/share/icons/hicolor/512x512/apps/gohackme.png"
 cp "$REPO_ROOT/app/linux/gohackme.desktop"   "$APPDIR/gohackme.desktop"
 
 # ── Step 3: Bundle AppDir structure ──────────────────────────────────────────

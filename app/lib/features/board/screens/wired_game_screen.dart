@@ -109,7 +109,7 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
       }
     });
 
-    final ws = ref.watch(wiredGameProvider);
+    final ws = ref.watch(wiredGameCoreProvider);
     return Scaffold(
       backgroundColor: _kIndigoBg,
       body: GlitchOverlay(
@@ -138,23 +138,28 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
         return _WakingPanel(onBack: () => _leave(context));
 
       case WiredStatus.waiting:
-        return ws.role == WiredRole.host
-            ? _HostLobbyPanel(
-                roomCode: ws.roomCode,
-                players: ws.connectedPlayers,
-                maxPlayers: ws.maxPlayers,
-                logLines: ws.logLines,
-                canStart: ws.connectedPlayers.length >= 2,
-                onStart: () =>
-                    ref.read(wiredGameProvider.notifier).startGame(),
-                onBack: () => _leave(context),
-              )
-            : _GuestWaitingPanel(
-                roomCode: ws.roomCode,
-                players: ws.connectedPlayers,
-                logLines: ws.logLines,
-                onBack: () => _leave(context),
-              );
+        return Consumer(
+          builder: (_, ref, __) {
+            final logLines = ref.watch(wiredGameLogProvider);
+            return ws.role == WiredRole.host
+                ? _HostLobbyPanel(
+                    roomCode: ws.roomCode,
+                    players: ws.connectedPlayers,
+                    maxPlayers: ws.maxPlayers,
+                    logLines: logLines,
+                    canStart: ws.connectedPlayers.length >= 2,
+                    onStart: () =>
+                        ref.read(wiredGameProvider.notifier).startGame(),
+                    onBack: () => _leave(context),
+                  )
+                : _GuestWaitingPanel(
+                    roomCode: ws.roomCode,
+                    players: ws.connectedPlayers,
+                    logLines: logLines,
+                    onBack: () => _leave(context),
+                  );
+          },
+        );
 
       case WiredStatus.playing:
         final gs = ws.gameState!;
@@ -163,7 +168,7 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
           localPlayerId: ws.localPlayerId,
           statusLabel: 'THE_WIRED:${ws.roomCode}',
           attackBurst: _attackGlitch,
-          logLines: ws.logLines,
+          logLinesProvider: wiredGameLogProvider,
           lastPlaced: _lastPlaced,
           serverTurnStartedAt: ws.serverTurnStartedAt,
           onExit: () => _leave(context),
@@ -182,10 +187,12 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
         );
 
       case WiredStatus.over:
-        return _GameOverPanel(
-          state: ws.gameState!,
-          logLines: ws.logLines,
-          onBack: () => _leave(context),
+        return Consumer(
+          builder: (_, ref, __) => _GameOverPanel(
+            state: ws.gameState!,
+            logLines: ref.watch(wiredGameLogProvider),
+            onBack: () => _leave(context),
+          ),
         );
 
       case WiredStatus.error:
@@ -258,7 +265,7 @@ class _LobbyBrowserScreenState extends State<_LobbyBrowserScreen> {
   void initState() {
     super.initState();
     _refresh();
-    _refreshTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+    _refreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) _refresh();
     });
   }

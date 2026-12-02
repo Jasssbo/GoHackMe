@@ -1,49 +1,36 @@
-A server app built using [Shelf](https://pub.dev/packages/shelf),
-configured to enable running with [Docker](https://www.docker.com/).
+# `gohackme_server`
 
-This sample code handles HTTP GET requests to `/` and `/echo/<message>`
+Authoritative Dart Shelf HTTP + WebSocket game server for GoHackMe's **The Wired** online multiplayer mode (plus LAN UDP auto-discovery beacon).
 
-# Running the sample
+## Endpoints
 
-## Running with the Dart SDK
+| Route | Description |
+|---|---|
+| `GET /ws` | WebSocket game transport (`GameMessage` JSON frames) |
+| `GET /health` | Health check (`{"status":"ok"}`) |
+| `GET /rooms` | Open / reconnecting rooms list for the lobby browser |
+| `GET /stats` | Active room count (requires `Authorization: Bearer <STATS_TOKEN>` when `STATS_TOKEN` is set) |
 
-You can run the example with the [Dart SDK](https://dart.dev/get-dart)
-like this:
+## Libraries
 
-```
-$ dart run bin/server.dart
-Server listening on port 8080
-```
+- Runtime: `shelf`, `shelf_router`, `shelf_web_socket`, `web_socket_channel`, `crypto`, `go_engine` (path dependency).
+- Dev/Test: `http`, `lints`, `test`.
 
-And then from a second terminal:
-```
-$ curl http://0.0.0.0:8080
-Hello, World!
-$ curl http://0.0.0.0:8080/echo/I_love_Dart
-I_love_Dart
-```
+## Running & Testing
 
-## Running with Docker
+```bash
+# Local development (listens on PORT or 8080)
+dart pub get
+dart run bin/server.dart
 
-If you have [Docker Desktop](https://www.docker.com/get-started) installed, you
-can build and run with the `docker` command:
-
-```
-$ docker build . -t myserver
-$ docker run -it -p 8080:8080 myserver
-Server listening on port 8080
+# Analyze & test
+dart analyze --fatal-infos
+dart test --reporter=expanded
 ```
 
-And then from a second terminal:
-```
-$ curl http://0.0.0.0:8080
-Hello, World!
-$ curl http://0.0.0.0:8080/echo/I_love_Dart
-I_love_Dart
-```
+For production deployment, build the multi-stage AOT container from the **repository root**:
 
-You should see the logging printed in the first terminal:
-```
-2021-05-06T15:47:04.620417  0:00:00.000158 GET     [200] /
-2021-05-06T15:47:08.392928  0:00:00.001216 GET     [200] /echo/I_love_Dart
+```bash
+docker build -t gohackme-server .
+docker run -p 8080:8080 -e STATS_TOKEN=your-secret gohackme-server
 ```

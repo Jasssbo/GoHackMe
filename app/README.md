@@ -1,17 +1,29 @@
-# gohackme
+# `gohackme` (Flutter Client)
 
-A new Flutter project.
+Cross-platform Flutter client for GoHackMe (Android, iOS, Linux, macOS, Windows, Web).
 
-## Getting Started
+## Libraries
 
-This project is a starting point for a Flutter application.
+- **State & Navigation**: `flutter_riverpod`, `go_router`
+- **Networking**: `web_socket_channel`, `http`, `crypto`
+- **UI & Audio**: `google_fonts` (local `ShareTechMono` asset only — zero CDN downloads), `audioplayers`
+- **Storage & IDs**: `shared_preferences`, `path_provider`, `uuid`
+- **Shared Core**: `go_engine` (`../packages/go_engine`)
 
-A few resources to get you started if this is your first Flutter project:
+## Running & Testing
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```bash
+flutter pub get
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+# Solo + LAN modes
+flutter run -d linux
+
+# With The Wired online server
+flutter run -d linux --dart-define=WIRED_SERVER_URL=https://your-app.onrender.com
+
+# Analyze & test
+flutter analyze --fatal-infos
+flutter test
+```
+
+See the root [README.md](../README.md) for Linux desktop build prerequisites and release build commands.
