@@ -56,6 +56,14 @@ class GameLayout extends ConsumerStatefulWidget {
   /// When null the chat input is hidden (e.g. local / LAN games).
   final void Function(String)? onChatSend;
 
+  /// Optional scoped provider for chat mute status (Wired mode).
+  final ProviderListenable<bool>? chatMutedProvider;
+
+  /// Optional UGC moderation callbacks for Wired chat.
+  final VoidCallback? onToggleChatMute;
+  final void Function(String senderName)? onBlockSender;
+  final void Function(String senderName)? onReportSender;
+
   /// Optional: called to undo the last move (solo mode only).
   /// When null the UNDO button is hidden.
   final VoidCallback? onUndo;
@@ -80,6 +88,10 @@ class GameLayout extends ConsumerStatefulWidget {
     this.onExit,
     this.attackBurst,
     this.onChatSend,
+    this.chatMutedProvider,
+    this.onToggleChatMute,
+    this.onBlockSender,
+    this.onReportSender,
     this.onUndo,
     this.serverTurnStartedAt,
   });
@@ -568,6 +580,7 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
 
   Widget _buildTerminalHud({bool fillWidth = false}) {
     final provider = widget.logLinesProvider;
+    final mutedProvider = widget.chatMutedProvider;
     if (provider != null) {
       return Consumer(
         builder: (context, ref, _) => TerminalHudWidget(
@@ -575,6 +588,10 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
           localPlayerId: widget.localPlayerId,
           logLines: ref.watch(provider),
           onChatSend: widget.onChatSend,
+          isChatMuted: mutedProvider != null ? ref.watch(mutedProvider) : false,
+          onToggleChatMute: widget.onToggleChatMute,
+          onBlockSender: widget.onBlockSender,
+          onReportSender: widget.onReportSender,
           fillWidth: fillWidth,
         ),
       );
@@ -584,6 +601,9 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
       localPlayerId: widget.localPlayerId,
       logLines: widget.logLines,
       onChatSend: widget.onChatSend,
+      onToggleChatMute: widget.onToggleChatMute,
+      onBlockSender: widget.onBlockSender,
+      onReportSender: widget.onReportSender,
       fillWidth: fillWidth,
     );
   }

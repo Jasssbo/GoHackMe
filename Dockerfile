@@ -27,11 +27,15 @@ RUN dart compile exe bin/server.dart -o /app/server_bin
 FROM debian:bookworm-slim
 
 # ca-certificates is needed if the server ever makes outbound HTTPS calls.
+# Create an unprivileged system user so the server never runs as root (UID 0).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --no-create-home --shell /usr/sbin/nologin --uid 10001 gohackme
 
 COPY --from=build /app/server_bin /usr/local/bin/gohackme_server
+RUN chmod 0755 /usr/local/bin/gohackme_server
 
+USER gohackme
 EXPOSE 8080
 CMD ["/usr/local/bin/gohackme_server"]

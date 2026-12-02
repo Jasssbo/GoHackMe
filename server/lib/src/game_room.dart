@@ -374,9 +374,84 @@ class GameRoom {
 
   // ── Restore-from-save API ─────────────────────────────────────────────────
 
+  static const _kMaxRestoredResource = 500;
+  static const _kMaxRestoredEffects = 32;
+  static const _kMaxRestoredEffectTurns = 20;
+  static const _kMaxRestoredTurnNumber = 10000;
+
+  /// Validates that an untrusted client-supplied [savedState] obeys server
+  /// invariants before seeding a restore room.
+  static bool _isValidRestoredState(GameState state) {
+    if (state.board.size < 9 || state.board.size > 19) return false;
+    if (state.players.length < 2 || state.players.length > 4) return false;
+
+    final playerIds = <String>{};
+    for (final p in state.players) {
+      if (p.id.isEmpty || !playerIds.add(p.id)) return false;
+    }
+
+    if (state.currentPlayerIndex < 0 ||
+        state.currentPlayerIndex >= state.players.length) {
+      return false;
+    }
+    if (state.phase != GamePhase.attack &&
+        state.phase != GamePhase.hijackedVictimPlacement) {
+      return false;
+    }
+    if (state.turnNumber < 1 || state.turnNumber > _kMaxRestoredTurnNumber) {
+      return false;
+    }
+    if (state.consecutivePasses < 0 ||
+        state.consecutivePasses >= state.players.length) {
+      return false;
+    }
+
+    for (final pos in state.board.stones.keys) {
+      if (!state.board.isInBounds(pos)) return false;
+    }
+
+    bool validResourceMap(Map<String, int> map) {
+      if (map.length > state.players.length) return false;
+      for (final e in map.entries) {
+        if (!playerIds.contains(e.key)) return false;
+        if (e.value < 0 || e.value > _kMaxRestoredResource) return false;
+      }
+      return true;
+    }
+
+    if (!validResourceMap(state.subnets)) return false;
+    if (!validResourceMap(state.captureCount)) return false;
+    if (!validResourceMap(state.patchShields)) return false;
+
+    if (state.backdoorBy.length > state.players.length) return false;
+    for (final e in state.backdoorBy.entries) {
+      if (!playerIds.contains(e.key)) return false;
+      if (e.value != null && !playerIds.contains(e.value)) return false;
+    }
+
+    if (state.activeEffects.length > _kMaxRestoredEffects) return false;
+    for (final ef in state.activeEffects) {
+      if (!playerIds.contains(ef.targetPlayerId)) return false;
+      if (ef.turnsRemaining < 0 ||
+          ef.turnsRemaining > _kMaxRestoredEffectTurns) {
+        return false;
+      }
+      if (ef.anchorPosition != null &&
+          !state.board.isInBounds(ef.anchorPosition!)) {
+        return false;
+      }
+      if (ef.hijackedByPlayerId != null &&
+          !playerIds.contains(ef.hijackedByPlayerId)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   /// Seeds this room with [savedState] from a previously saved game.
   ///
-  /// Must be called by the host (first joiner) before any other player joins.
+  /// Must be called by the host (first joiner) before the game starts.
   /// [hostSlotIndex] is the 0-based slot the host occupied in the original game.
   /// Returns an error string on failure, null on success.
   String? restoreFromSave({
@@ -384,7 +459,10 @@ class GameRoom {
     required int hostSlotIndex,
     required String hostPlayerId,
   }) {
+    if (hostPlayerId != _hostPlayerId) return 'NOT_HOST';
     if (_state != null) return 'GAME_ALREADY_STARTED';
+    if (_savedState != null) return 'RESTORE_ALREADY_SEEDED';
+    if (!_isValidRestoredState(savedState)) return 'INVALID_RESTORE_STATE';
     if (hostSlotIndex < 0 || hostSlotIndex >= savedState.players.length) {
       return 'INVALID_HOST_SLOT';
     }
@@ -438,11 +516,15 @@ class GameRoom {
     String remap(String id) => idRemap[id] ?? id;
     String? remapNullable(String? id) => id == null ? null : remap(id);
 
-    // Rebuild ordered player list preserving slot order.
+    // Rebuild ordered player list preserving slot order and sanitising names.
     final newPlayers = List.generate(saved.players.length, (i) {
       final oldPlayer = saved.players[i];
       final newId = idRemap[oldPlayer.id] ?? oldPlayer.id;
-      return Player(id: newId, displayName: oldPlayer.displayName);
+      final cleanName =
+          oldPlayer.displayName.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '');
+      final safeName =
+          cleanName.length > 32 ? cleanName.substring(0, 32) : cleanName;
+      return Player(id: newId, displayName: safeName.isEmpty ? 'Unknown' : safeName);
     });
 
     _state = saved.copyWith(

@@ -277,6 +277,122 @@ void main() {
       expect(state.backdoorBy['new-1'], 'new-0');
       expect(state.hasEffect('new-2', AttackType.psyche), isTrue);
     });
+
+    test('restoreFromSave rejects non-host, double-seed, and forged GameStates',
+        () async {
+      final hostCh = _FakeWsChannel();
+      final guestCh = _FakeWsChannel();
+      addTearDown(() async {
+        await hostCh.closeAll();
+        await guestCh.closeAll();
+      });
+
+      final valid = GameState.newGame(
+        players: const [
+          Player(id: 'old-0', displayName: 'Alice\n\x1b[31m'),
+          Player(id: 'old-1', displayName: 'Bob'),
+        ],
+        boardSize: 9,
+      );
+
+      final room = GameRoom(id: 'RESTORE-SEC', boardSize: 9, maxPlayers: 3, onEmpty: () {});
+      addTearDown(room.dispose);
+
+      room.addPlayer(const Player(id: 'host-id', displayName: 'Host'), hostCh);
+      room.addPlayer(const Player(id: 'guest-id', displayName: 'Guest'), guestCh);
+
+      // Guest cannot seed a restore room.
+      expect(
+        room.restoreFromSave(
+          savedState: valid,
+          hostSlotIndex: 0,
+          hostPlayerId: 'guest-id',
+        ),
+        'NOT_HOST',
+      );
+
+      // Forged subnet count (> 500) is rejected.
+      final forgedSubnets = valid.copyWith(subnets: {'old-0': 99999, 'old-1': 0});
+      expect(
+        room.restoreFromSave(
+          savedState: forgedSubnets,
+          hostSlotIndex: 0,
+          hostPlayerId: 'host-id',
+        ),
+        'INVALID_RESTORE_STATE',
+      );
+
+      // Small board (< 9) is rejected.
+      final tinyBoard = GameState.newGame(
+        players: const [
+          Player(id: 'old-0', displayName: 'Alice'),
+          Player(id: 'old-1', displayName: 'Bob'),
+        ],
+        boardSize: 5,
+      );
+      expect(
+        room.restoreFromSave(
+          savedState: tinyBoard,
+          hostSlotIndex: 0,
+          hostPlayerId: 'host-id',
+        ),
+        'INVALID_RESTORE_STATE',
+      );
+
+      // Finished/scoring phase cannot be restored.
+      final scoringState = valid.copyWith(phase: GamePhase.scoring);
+      expect(
+        room.restoreFromSave(
+          savedState: scoringState,
+          hostSlotIndex: 0,
+          hostPlayerId: 'host-id',
+        ),
+        'INVALID_RESTORE_STATE',
+      );
+
+      // Valid host restore succeeds once, then rejects a second seed.
+      expect(
+        room.restoreFromSave(
+          savedState: valid,
+          hostSlotIndex: 0,
+          hostPlayerId: 'host-id',
+        ),
+        isNull,
+      );
+      expect(
+        room.restoreFromSave(
+          savedState: valid,
+          hostSlotIndex: 0,
+          hostPlayerId: 'host-id',
+        ),
+        'RESTORE_ALREADY_SEEDED',
+      );
+    });
+  });
+
+  group('RoomManager per-owner tracking & chat filter', () {
+    test('tracks roomCountForOwner and decrements cleanly on reap', () {
+      final mgr = RoomManager(maxRooms: 10);
+      final r1 = mgr.getOrCreate('OWN-1', boardSize: 9, ownerKey: 'owner-a')!;
+      final r2 = mgr.getOrCreate('OWN-2', boardSize: 9, ownerKey: 'owner-a')!;
+      final r3 = mgr.getOrCreate('OWN-3', boardSize: 9, ownerKey: 'owner-b')!;
+
+      expect(mgr.roomCountForOwner('owner-a'), 2);
+      expect(mgr.roomCountForOwner('owner-b'), 1);
+
+      r1.onEmpty();
+      expect(mgr.roomCountForOwner('owner-a'), 1);
+      r2.onEmpty();
+      expect(mgr.roomCountForOwner('owner-a'), 0);
+      r3.onEmpty();
+      expect(mgr.roomCountForOwner('owner-b'), 0);
+    });
+
+    test('filterChatText masks blocked terms without false positives', () {
+      expect(filterChatText('gg nice pass on the knight'), 'gg nice pass on the knight');
+      expect(filterChatText('you are an asshole'), 'you are an ***');
+      expect(filterChatText('go kys now'), 'go *** now');
+    });
   });
 
   group('GameRoom turn timeout & PSYCHE', () {

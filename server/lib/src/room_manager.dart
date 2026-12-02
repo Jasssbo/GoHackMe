@@ -20,13 +20,22 @@ class RoomManager {
 
   final _rooms = HashMap<String, GameRoom>();
   final _reapTimers = HashMap<String, Timer>();
+  final _roomOwners = HashMap<String, String>(); // roomId → ephemeral ownerKey
+  final _roomsPerOwner = HashMap<String, int>(); // ephemeral ownerKey → count
 
   // ── Public API ────────────────────────────────────────────────────────────
+
+  /// Returns how many active rooms were created by [ownerKey].
+  int roomCountForOwner(String ownerKey) => _roomsPerOwner[ownerKey] ?? 0;
 
   /// Returns the room for [roomId], creating it if it doesn't exist.
   ///
   /// Returns null if the server has hit [maxRooms] and the room is new.
-  GameRoom? getOrCreate(String roomId, {required int boardSize}) {
+  GameRoom? getOrCreate(
+    String roomId, {
+    required int boardSize,
+    String? ownerKey,
+  }) {
     if (_rooms.containsKey(roomId)) return _rooms[roomId];
     if (_rooms.length >= maxRooms) return null; // server at capacity
     final room = GameRoom(
@@ -35,6 +44,10 @@ class RoomManager {
       onEmpty: () => _reap(roomId),
     );
     _rooms[roomId] = room;
+    if (ownerKey != null && ownerKey.isNotEmpty) {
+      _roomOwners[roomId] = ownerKey;
+      _roomsPerOwner[ownerKey] = (_roomsPerOwner[ownerKey] ?? 0) + 1;
+    }
     _scheduleReap(roomId);
     return room;
   }
@@ -77,6 +90,15 @@ class RoomManager {
 
   void _reap(String roomId) {
     _reapTimers.remove(roomId)?.cancel();
+    final ownerKey = _roomOwners.remove(roomId);
+    if (ownerKey != null) {
+      final remaining = (_roomsPerOwner[ownerKey] ?? 1) - 1;
+      if (remaining <= 0) {
+        _roomsPerOwner.remove(ownerKey);
+      } else {
+        _roomsPerOwner[ownerKey] = remaining;
+      }
+    }
     final room = _rooms.remove(roomId);
     room?.dispose(); // cancel pending reconnect + turn timers
     print('[RoomManager] reaped room $roomId (${_rooms.length} remaining)');

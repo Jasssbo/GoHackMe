@@ -34,8 +34,8 @@ The script verifies:
 ### 2. Verify Privacy & Legal Documentation Parity
 Whenever changing data handling, permissions, or storage:
 - Update `docs/privacy.html` (hosted via GitHub Pages at `https://jasssbo.github.io/GoHackMe/privacy.html`).
-- Confirm `app/lib/core/privacy/privacy_dialog.dart` and NAVI `privacy` / `tos` commands point to the live URL.
-- Confirm local data erasure ("Clear local data") removes all `SharedPreferences` keys and `SavedGameService` files cleanly.
+- Confirm `app/lib/core/privacy/privacy_dialog.dart` and NAVI `privacy` / `tos` commands stay accurate and point to the live URL.
+- Confirm server logs emit zero plaintext client IPs (transient ephemeral per-boot HMAC hashing in RAM only) and `docs/privacy.html` accurately documents on-device storage (no accounts; individual saves deletable in-app; preferences cleared via device App Storage settings or uninstall).
 
 ### 3. Synchronize Versions Before Tagging
 Keep semantic versions aligned across:

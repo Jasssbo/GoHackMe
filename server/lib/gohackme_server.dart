@@ -1,6 +1,7 @@
 /// GoHackMe server library.
 library;
 
+export 'src/chat_filter.dart';
 export 'src/geo_service.dart';
 export 'src/http_middleware.dart';
 export 'src/room_manager.dart';

@@ -54,9 +54,9 @@ flutter run -d linux --dart-define=WIRED_SERVER_URL=https://your-app.onrender.co
 GoHackMe strictly follows a **Zero-Data Privacy Protocol**:
 
 - **No Third-Party Services or APIs**: Zero third-party web services, analytics SDKs, advertising trackers, or external IP geolocation APIs (e.g. no ip-api.com / ipapi.co pings) are bundled or contacted.
-- **No Telemetry or Tracking**: No user telemetry, device metrics, or advertising identifiers (IDFA/GAID) are collected, stored, or sent.
-- **Local Device Storage**: All game saves, settings, and node origin locations remain strictly on your local device.
-- **Transient RAM-Only Session Data**: In Wired multiplayer mode, transient room data (display name and self-reported country node location) is held in server RAM only and automatically purged after 2 hours of inactivity.
+- **No Telemetry or Tracking**: No user accounts, telemetry, device metrics, or advertising identifiers (IDFA/GAID) are collected, stored, or sent.
+- **Local Device Storage**: All game saves and preferences (display name, name history, self-reported country) remain strictly on your local device; individual saves can be deleted in-app, and all local data is removed by clearing app storage in device settings or uninstalling.
+- **Transient RAM-Only Session Data & Zero Plaintext IP Logging**: In Wired multiplayer mode, room state, chat, and self-reported country pins live in server RAM only and are automatically purged when the room closes (max 2 hours). Connection IPs are hashed transiently in RAM with a per-boot cryptographic key strictly for rate limiting and DoS protection — never logged in plaintext or persisted to disk.
 
 ## Quick start
 
@@ -129,7 +129,7 @@ docker run -p 8080:8080 gohackme-server
 
 The `Dockerfile` at the repo root is a two-stage build:
 - Stage 1: compiles the Dart server AOT binary inside `dart:stable`.
-- Stage 2: copies the binary into a minimal `debian:bookworm-slim` image.
+- Stage 2: copies the binary into a minimal `debian:bookworm-slim` image and runs it as an unprivileged non-root user (`gohackme`, UID `10001`).
 
 ## Building for release
 
@@ -175,14 +175,16 @@ The internet-facing server (Wired mode) applies defence-in-depth:
 
 | Layer | Detail |
 |---|---|
-| **Transport** | TLS 1.3 + AES-256-GCM on all connections (`wss://`) |
-| **Telemetry & Trackers** | **Zero** telemetry, zero advertising SDKs, zero external third-party API pings |
-| **Connection & room limits** | Server-side caps on concurrent connections and active rooms |
-| **Message size** | Hard cap per message on both WebSocket and LAN TCP channels |
-| **Rate limiting** | Per-connection WebSocket and per-IP HTTP rate limits enforced |
-| **Input validation** | All identifiers & coordinates validated, clamped, and sanitised before touching game logic |
-| **Identity** | Server-verified player identity on all game actions — client cannot spoof |
-| **Headers** | `X-Content-Type-Options`, `Strict-Transport-Security`, `Cache-Control: no-store` |
+| **Transport** | TLS 1.3 + AES-256-GCM on all internet connections (`wss://`), cleartext blocked on Android/iOS |
+| **Telemetry & IP Privacy** | **Zero** telemetry, ad SDKs, or external geolocation APIs; connection IPs are hashed in RAM with an ephemeral per-boot key and never logged in plaintext |
+| **Connection & room limits** | Global (`200` WS / `50` rooms) and per-IP (`12` WS / `5` rooms) anti-DoS caps |
+| **Message size** | 64 KB hard cap per message on both WebSocket and LAN TCP channels |
+| **Rate limiting** | Per-connection WebSocket burst/chat limits and per-IP HTTP rate limiting |
+| **Input & restore validation** | All IDs, coordinates, and `restoreGame` payloads validated, bounded, and host-gated before touching game logic |
+| **Identity** | Server-verified socket-bound player identity on all game actions — client cannot spoof |
+| **Chat safety (UGC)** | Server-side term filter plus in-game `[MUTE]`, `[BLOCK]`, and `[REPORT & BLOCK]` terminal controls |
+| **Container isolation** | Multi-stage AOT Docker image runs as non-root user (`gohackme`, UID `10001`) |
+| **Headers** | `X-Content-Type-Options`, `Strict-Transport-Security`, `Cache-Control: no-store`, suppressed `X-Powered-By` |
 | **Secrets** | Server URL injected at compile time (`--dart-define`); keystore excluded via `.gitignore` |
 
 LAN mode runs on a trusted local network. Rooms are protected against UDP beacon spoofing via authenticated beacon signatures.

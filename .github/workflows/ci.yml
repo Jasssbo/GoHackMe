@@ -25,6 +25,21 @@ jobs:
       - name: Run privacy & secret hygiene audit
         run: bash .agent/skills/privacy-and-release/scripts/privacy_audit.sh
 
+  # ── Audio Loudness & True-Peak Audit ──────────────────────────────────────
+  audio-loudness:
+    name: "Audio — loudness & true-peak audit"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure ffmpeg is installed
+        run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+
+      - name: Audit audio loudness & run script tests
+        run: |
+          python3 scripts/check_audio_loudness.py --strict-categories
+          python3 -m unittest scripts/test_check_audio_loudness.py -v
+
   # ── Pure-Dart engine ──────────────────────────────────────────────────────
   engine:
     name: "Engine — analyze & test"

@@ -268,5 +268,75 @@ void main() {
       expect(guestMsgs[1].type, MessageType.error);
       expect(guestMsgs[1].payload['reason'], 'ROOM_CLOSED');
     });
+
+    test('enforces per-IP WebSocket connection cap with TOO_MANY_CONNECTIONS',
+        () async {
+      // Default _kMaxConnectionsPerIp is 12. Open 12 active sockets, then verify
+      // the 13th is immediately rejected with TOO_MANY_CONNECTIONS.
+      final sockets = <WebSocketChannel>[];
+      addTearDown(() async {
+        for (final s in sockets) {
+          await s.sink.close();
+        }
+      });
+
+      for (var i = 0; i < 12; i++) {
+        final ws = WebSocketChannel.connect(Uri.parse(wsUrl));
+        await ws.ready;
+        sockets.add(ws);
+      }
+
+      final extra = WebSocketChannel.connect(Uri.parse(wsUrl));
+      addTearDown(extra.sink.close);
+      await extra.ready;
+      final msgs = await extra.stream
+          .timeout(const Duration(seconds: 3))
+          .map((raw) => GameMessage.fromJsonString(raw as String))
+          .toList();
+      expect(
+        msgs.any((m) =>
+            m.type == MessageType.error &&
+            m.payload['reason'] == 'TOO_MANY_CONNECTIONS'),
+        isTrue,
+      );
+    });
+
+    test('enforces per-IP room creation cap with TOO_MANY_ROOMS', () async {
+      // Default _kMaxRoomsPerIp is 5. Create 5 distinct rooms from the same IP,
+      // then verify a 6th distinct room is rejected with TOO_MANY_ROOMS.
+      final sockets = <WebSocketChannel>[];
+      addTearDown(() async {
+        for (final s in sockets) {
+          await s.sink.close();
+        }
+      });
+
+      for (var i = 0; i < 5; i++) {
+        final ws = WebSocketChannel.connect(Uri.parse(wsUrl));
+        await ws.ready;
+        sockets.add(ws);
+        ws.sink.add(GameMessage.joinRoom(
+          playerId: '550e8400-e29b-41d4-a716-44665544090$i',
+          roomId: 'IPCAP-0$i',
+          displayName: 'Host$i',
+        ).toJsonString());
+        final raw = await ws.stream.first.timeout(const Duration(seconds: 3));
+        expect(GameMessage.fromJsonString(raw as String).type, MessageType.playerJoined);
+      }
+
+      final sixth = WebSocketChannel.connect(Uri.parse(wsUrl));
+      addTearDown(sixth.sink.close);
+      await sixth.ready;
+      sixth.sink.add(GameMessage.joinRoom(
+        playerId: '550e8400-e29b-41d4-a716-446655440999',
+        roomId: 'IPCAP-06',
+        displayName: 'Host6',
+      ).toJsonString());
+
+      final raw = await sixth.stream.first.timeout(const Duration(seconds: 3));
+      final msg = GameMessage.fromJsonString(raw as String);
+      expect(msg.type, MessageType.error);
+      expect(msg.payload['reason'], 'TOO_MANY_ROOMS');
+    });
   });
 }

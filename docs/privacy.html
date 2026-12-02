@@ -152,16 +152,16 @@
     <div class="tag">GDPR COMPLIANT</div>
 
     <h2>— 1. WHO WE ARE —</h2>
-    <p>GoHackMe is an open-source mobile game developed by <strong>Jasssbo</strong>. The source code is available at
-      <a href="https://github.com/Jasssbo/GoHackMe" target="_blank" rel="noopener noreferrer">github.com/Jasssbo/GoHackMe</a>.
+    <p>GoHackMe is an open-source mobile and desktop game developed by <strong>Jasssbo</strong>. The source code is available at
+      <a href="https://github.com/Jasssbo/GoHackMe_Flutter" target="_blank" rel="noopener noreferrer">github.com/Jasssbo/GoHackMe_Flutter</a>.
     </p>
     <p class="note-top">
       For data-related enquiries, contact us by opening an issue at
-      <a href="https://github.com/Jasssbo/GoHackMe/issues" target="_blank" rel="noopener noreferrer">github.com/Jasssbo/GoHackMe/issues</a>.
+      <a href="https://github.com/Jasssbo/GoHackMe_Flutter/issues" target="_blank" rel="noopener noreferrer">github.com/Jasssbo/GoHackMe_Flutter/issues</a>.
     </p>
 
-    <h2>— 2. WHAT WE COLLECT —</h2>
-    <p>GoHackMe is built to collect the absolute minimum. Here is everything we process:</p>
+    <h2>— 2. WHAT WE PROCESS —</h2>
+    <p>GoHackMe has no user accounts and collects no persistent personal data. Here is everything processed while you play:</p>
     <table>
       <thead>
         <tr>
@@ -173,39 +173,46 @@
       </thead>
       <tbody>
         <tr>
-          <td>Display name (entered by you)</td>
+          <td>Display name &amp; name history (entered by you)</td>
           <td>Your device only (SharedPreferences)</td>
-          <td>Until you clear app data</td>
+          <td>Until you clear app storage or uninstall</td>
           <td>No</td>
         </tr>
         <tr>
-          <td>Name history (last used names)</td>
-          <td>Your device only (SharedPreferences)</td>
-          <td>Until you clear app data</td>
+          <td>Saved games</td>
+          <td>Your device only (app storage)</td>
+          <td>Until you delete a save or uninstall</td>
           <td>No</td>
         </tr>
         <tr>
           <td>Country (self-reported)</td>
-          <td>Server RAM, game room only</td>
-          <td>Max 2 hours</td>
+          <td>Your device; server RAM while hosting a room</td>
+          <td>Max 2 hours in server RAM</td>
           <td>No</td>
         </tr>
         <tr>
-          <td>Chat messages</td>
-          <td>Server RAM, game room only</td>
-          <td>Max 2 hours</td>
+          <td>In-game chat messages</td>
+          <td>Server RAM, active room only (never persisted)</td>
+          <td>Transient (relayed in real time)</td>
           <td>No</td>
+        </tr>
+        <tr>
+          <td>Connection IP address (transient)</td>
+          <td>Server RAM only (ephemeral per-boot salted hash for rate limiting &amp; abuse prevention); never logged in plaintext by GoHackMe</td>
+          <td>Max 1 minute (HTTP rate window) or until disconnect</td>
+          <td>Render.com (hosting transport layer only)</td>
         </tr>
       </tbody>
     </table>
 
-    <h2>— 3. WHY WE COLLECT IT —</h2>
+    <h2>— 3. WHY WE PROCESS IT —</h2>
     <ul>
       <li><strong>Display name:</strong> to identify you to other players in your game room. Legal basis: contract /
         legitimate interest.</li>
-      <li><strong>Country:</strong> to display your country flag on the lobby globe widget. Legal basis: legitimate
+      <li><strong>Country:</strong> to display your self-reported country pin on the lobby globe widget. Legal basis: legitimate
         interest.</li>
       <li><strong>Chat messages:</strong> to enable real-time in-game communication. Legal basis: contract.</li>
+      <li><strong>Connection IP address (transient):</strong> hashed in RAM with an ephemeral per-boot key strictly for rate limiting and DDoS/abuse protection. Legal basis: legitimate interest (GDPR Art. 6(1)(f) — network security).</li>
     </ul>
     <p class="note-top">We do not use your data for advertising, profiling, or any purpose beyond operating the
       game.</p>
@@ -213,18 +220,20 @@
     <h2>— 4. WHAT WE DON'T COLLECT —</h2>
     <ul>
       <li>No account registration, no email, no password.</li>
-      <li>No precise location data.</li>
+      <li>No precise location data and no third-party IP geolocation API calls.</li>
+      <li>No raw IP addresses written to GoHackMe application logs or databases.</li>
       <li>No analytics or tracking SDKs (no Firebase, no Mixpanel, no Amplitude).</li>
       <li>No advertising identifiers (IDFA / GAID).</li>
-      <li>No persistent server-side database — all server data is in RAM only.</li>
+      <li>No persistent server-side database — all game server state is in RAM only.</li>
       <li>Fonts are bundled locally — no Google Fonts CDN requests.</li>
     </ul>
 
-    <h2>— 5. DATA SHARING —</h2>
+    <h2>— 5. DATA SHARING &amp; INFRASTRUCTURE —</h2>
     <p>
-      The game server runs on <a href="https://render.com/privacy" target="_blank" rel="noopener noreferrer">Render.com</a> (Oregon, USA),
+      The online multiplayer server runs on <a href="https://render.com/privacy" target="_blank" rel="noopener noreferrer">Render.com</a> (Oregon, USA),
       which participates in the EU–US Data Privacy Framework.
-      No game data is stored to disk — Render has no access to persistent user data.
+      Render.com handles standard network-layer TLS termination and routing to deliver traffic to the server.
+      GoHackMe writes no user or game data to disk and logs no raw client IP addresses.
       We do not share your data with any other external services.
     </p>
 
@@ -240,16 +249,14 @@
         Germany).</li>
     </ul>
     <p class="note-top">
-      To exercise any of these rights, open an issue at
-      <a href="https://github.com/Jasssbo/GoHackMe/issues" target="_blank" rel="noopener noreferrer">our GitHub repository</a>.
+      Because GoHackMe stores no accounts or persistent server-side personal data, we hold no stored personal profile about you. For any privacy enquiry, open an issue at
+      <a href="https://github.com/Jasssbo/GoHackMe_Flutter/issues" target="_blank" rel="noopener noreferrer">our GitHub repository</a>.
     </p>
 
-    <h2>— 7. HOW TO DELETE YOUR DATA —</h2>
+    <h2>— 7. HOW TO REMOVE LOCAL &amp; SESSION DATA —</h2>
     <ul>
-      <li><strong>Local data</strong> (display name, name history): Settings → Clear local data in the app, or uninstall
-        the app.</li>
-      <li><strong>Server data</strong> (country, chat): automatically deleted when the game room closes — maximum 2
-        hours after the last player disconnects.</li>
+      <li><strong>On-device preferences &amp; saves:</strong> GoHackMe does not maintain user accounts or upload local preferences to a database. Individual saved games can be deleted in the Resume Game menu; all local app preferences (display name, name history, self-reported country) can be cleared at any time via your device's system App Storage settings or by uninstalling the app.</li>
+      <li><strong>Server session data</strong> (room state, self-reported country pin): held in RAM only and automatically discarded when the game room closes (maximum 2 hours).</li>
     </ul>
 
     <h2>— 8. CHILDREN —</h2>
@@ -267,14 +274,14 @@
 
     <h2>— 10. CONTACT —</h2>
     <p>
-      GitHub Issues: <a href="https://github.com/Jasssbo/GoHackMe/issues" target="_blank" rel="noopener noreferrer">
-        github.com/Jasssbo/GoHackMe/issues
+      GitHub Issues: <a href="https://github.com/Jasssbo/GoHackMe_Flutter/issues" target="_blank" rel="noopener noreferrer">
+        github.com/Jasssbo/GoHackMe_Flutter/issues
       </a>
     </p>
 
     <div class="footer">
       &gt; END OF PROTOCOL &nbsp;|&nbsp; GoHackMe is open-source (MIT License) &nbsp;|&nbsp;
-      <a href="https://github.com/Jasssbo/GoHackMe" target="_blank" rel="noopener noreferrer">View source</a>
+      <a href="https://github.com/Jasssbo/GoHackMe_Flutter" target="_blank" rel="noopener noreferrer">View source</a>
     </div>
   </div>
 </body>

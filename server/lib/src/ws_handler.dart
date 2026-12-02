@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:go_engine/go_engine.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'chat_filter.dart';
 import 'game_room.dart';
 import 'geo_service.dart';
 import 'room_manager.dart';
@@ -47,33 +51,77 @@ String? _validatePlayerAndRoom(String playerId, String roomId) {
 /// Prevents file-descriptor exhaustion and memory DoS on Render.com free tier.
 const _kMaxConnections = 200;
 
+/// Per-IP cap on concurrent WebSocket connections.
+/// Generous enough for shared household/office NAT while stopping a single
+/// source from exhausting [_kMaxConnections].
+const _kMaxConnectionsPerIp = 12;
+
+/// Per-IP cap on concurrent active rooms created.
+/// Prevents a single source from exhausting [RoomManager.maxRooms].
+const _kMaxRoomsPerIp = 5;
+
 void _log(String tag, String msg) {
   final ts = DateTime.now().toUtc().toIso8601String();
   print('[$ts][$tag] $msg');
 }
 
-Handler buildWsHandler(RoomManager roomManager) {
+/// Computes a non-reversible, per-process ephemeral client identifier from a
+/// raw IP address so raw IPs are never persisted in logs or long-lived maps.
+String _ephemeralIpKey(List<int> secretKey, String rawIp) {
+  final source = rawIp.isNotEmpty ? rawIp : 'unknown';
+  final mac = Hmac(sha256, secretKey).convert(utf8.encode(source));
+  return mac.bytes
+      .take(8)
+      .map((b) => b.toRadixString(16).padLeft(2, '0'))
+      .join();
+}
+
+Handler buildWsHandler(
+  RoomManager roomManager, {
+  int maxConnections = _kMaxConnections,
+  int maxConnectionsPerIp = _kMaxConnectionsPerIp,
+  int maxRoomsPerIp = _kMaxRoomsPerIp,
+}) {
   var activeConnections = 0;
+  final connectionsPerIp = <String, int>{};
+  final rng = Random.secure();
+  final ipHashKey = List<int>.generate(32, (_) => rng.nextInt(256));
 
   return (Request request) {
-    // Extract client IP before upgrading to WebSocket.
-    final clientIp = extractIp(
+    // Extract client IP transiently before upgrading, then immediately hash it
+    // with a process-ephemeral key so raw IP addresses never enter logs or maps.
+    final rawIp = extractIp(
       request.headers,
       request.context['shelf.io.connection_info'] as HttpConnectionInfo?,
     );
+    final ipKey = _ephemeralIpKey(ipHashKey, rawIp);
+    final shortTag = ipKey.substring(0, 8);
 
     return webSocketHandler((WebSocketChannel channel, String? protocol) {
-      // Reject the upgrade immediately if we are at capacity.
-      if (activeConnections >= _kMaxConnections) {
-        _log('ws', 'rejected connection — SERVER_FULL ($activeConnections/$_kMaxConnections)');
+      // Reject the upgrade immediately if we are at global capacity.
+      if (activeConnections >= maxConnections) {
+        _log('ws', 'rejected connection — SERVER_FULL ($activeConnections/$maxConnections)');
         channel.sink.add(
           GameMessage.error(reason: 'SERVER_FULL').toJsonString(),
         );
         channel.sink.close();
         return;
       }
+
+      // Reject if this IP already holds too many concurrent sockets.
+      final ipConnCount = connectionsPerIp[ipKey] ?? 0;
+      if (ipConnCount >= maxConnectionsPerIp) {
+        _log('ws', 'rejected connection — TOO_MANY_CONNECTIONS client=$shortTag ($ipConnCount/$maxConnectionsPerIp)');
+        channel.sink.add(
+          GameMessage.error(reason: 'TOO_MANY_CONNECTIONS').toJsonString(),
+        );
+        channel.sink.close();
+        return;
+      }
+
       activeConnections++;
-      _log('ws', 'client connected (active: $activeConnections) ip=$clientIp');
+      connectionsPerIp[ipKey] = ipConnCount + 1;
+      _log('ws', 'client connected (active: $activeConnections)');
 
     String? connectedPlayerId;
     String? connectedRoomId;
@@ -101,6 +149,12 @@ Handler buildWsHandler(RoomManager roomManager) {
       pingTimer?.cancel();
       pingTimer = null;
       activeConnections--;
+      final remainingForIp = (connectionsPerIp[ipKey] ?? 1) - 1;
+      if (remainingForIp <= 0) {
+        connectionsPerIp.remove(ipKey);
+      } else {
+        connectionsPerIp[ipKey] = remainingForIp;
+      }
       if (connectedRoomId != null && connectedPlayerId != null) {
         _log('ws', 'disconnected: player=$connectedPlayerId room=$connectedRoomId (active: $activeConnections)');
         roomManager.getRoom(connectedRoomId!)?.removePlayer(connectedPlayerId!);
@@ -209,13 +263,29 @@ Handler buildWsHandler(RoomManager roomManager) {
           }
 
           // Strip control characters (prevents log injection via \n, \x1b ANSI
-          // codes, etc.) then enforce the 32-character visual length limit.
-          final cleanName =
-              displayName.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '');
+          // codes, etc.), apply UGC filter, then enforce the 32-char limit.
+          final cleanName = filterChatText(
+            displayName.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ''),
+          );
           final sanitisedName =
               cleanName.length > 32 ? cleanName.substring(0, 32) : cleanName;
 
-          final room = roomManager.getOrCreate(roomId, boardSize: boardSize);
+          // Enforce per-IP cap on newly created rooms so one source cannot
+          // exhaust RoomManager.maxRooms.
+          if (roomManager.getRoom(roomId) == null &&
+              roomManager.roomCountForOwner(ipKey) >= maxRoomsPerIp) {
+            _log('ws', 'rejected room creation — TOO_MANY_ROOMS client=$shortTag');
+            channel.sink.add(
+              GameMessage.error(reason: 'TOO_MANY_ROOMS').toJsonString(),
+            );
+            return;
+          }
+
+          final room = roomManager.getOrCreate(
+            roomId,
+            boardSize: boardSize,
+            ownerKey: ipKey,
+          );
           // Server at max room capacity — reject rather than allocate unbounded rooms.
           if (room == null) {
             channel.sink.add(
@@ -386,9 +456,10 @@ Handler buildWsHandler(RoomManager roomManager) {
           chatTimestamps.add(chatNow);
 
           final rawText = message.payload['text'] as String? ?? '';
-          // Strip control characters and enforce 200-char cap.
-          final cleanText =
-              rawText.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim();
+          // Strip control characters, apply UGC filter, and enforce 200-char cap.
+          final cleanText = filterChatText(
+            rawText.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim(),
+          );
           if (cleanText.isEmpty) return;
           final text = cleanText.length > 200
               ? cleanText.substring(0, 200)

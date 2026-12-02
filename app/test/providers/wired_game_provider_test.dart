@@ -208,6 +208,62 @@ void main() {
       await container.pump();
       expect(coreRebuildCount, 1);
     });
+
+    test('mute, block, unblock, and report filter CHAT> lines without rebuilding core',
+        () async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final transport = _FakeTransport();
+      final notifier = container.read(wiredGameProvider.notifier);
+
+      notifier.attachTransportForTest(
+        transport,
+        localPlayerId: 'p1',
+        roomCode: 'MOD01234',
+      );
+      transport.stateCtrl.add(makeState(sequenceId: 1));
+      await Future<void>.delayed(Duration.zero);
+
+      var coreRebuilds = 0;
+      final coreSub = container.listen<WiredGameState>(
+        wiredGameCoreProvider,
+        (_, __) => coreRebuilds++,
+      );
+      addTearDown(coreSub.close);
+
+      transport.logCtrl.add('CHAT>Bob>hello');
+      transport.logCtrl.add('CHAT>Troll>spam');
+      transport.logCtrl.add('GAME_START');
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(wiredGameLogProvider).length, 3);
+
+      // Block Troll via slash command -> Troll chat hidden, Bob + system logs stay.
+      notifier.sendChatMessage('/block Troll');
+      final afterBlock = container.read(wiredGameLogProvider);
+      expect(afterBlock.any((l) => l.contains('CHAT>Troll>')), isFalse);
+      expect(afterBlock.any((l) => l.contains('CHAT>Bob>hello')), isTrue);
+      expect(afterBlock.any((l) => l.contains('ENTITY_BLOCKED: Troll')), isTrue);
+
+      // Mute all chat -> all CHAT> lines hidden while system logs stay visible.
+      notifier.toggleChatMute();
+      expect(container.read(wiredChatMutedProvider), isTrue);
+      final afterMute = container.read(wiredGameLogProvider);
+      expect(afterMute.any((l) => l.contains('CHAT>')), isFalse);
+      expect(afterMute.any((l) => l.contains('GAME_START')), isTrue);
+
+      // Unmute + unblock restores Bob and Troll; reportSender re-blocks & logs room.
+      notifier.sendChatMessage('/unmute');
+      notifier.sendChatMessage('/unblock Troll');
+      expect(container.read(wiredGameLogProvider).any((l) => l.contains('CHAT>Troll>')), isTrue);
+
+      notifier.reportSender('Troll');
+      final afterReport = container.read(wiredGameLogProvider);
+      expect(afterReport.any((l) => l.contains('CHAT>Troll>')), isFalse);
+      expect(afterReport.any((l) => l.contains('ABUSE_REPORTED: Troll (ROOM:MOD01234)')), isTrue);
+
+      // Zero core rebuilds throughout all moderation actions.
+      expect(coreRebuilds, 0);
+    });
   });
 }
 

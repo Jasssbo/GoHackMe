@@ -49,6 +49,12 @@ class WiredGameState {
   /// Used by [GameLayout] to keep the turn countdown in sync after reconnects.
   final DateTime? serverTurnStartedAt;
 
+  /// When true, all incoming `CHAT>` lines are hidden locally in the HUD.
+  final bool isChatMuted;
+
+  /// Normalized (uppercase) display names whose chat messages are hidden locally.
+  final Set<String> blockedSenders;
+
   const WiredGameState({
     this.status = WiredStatus.idle,
     this.role,
@@ -60,6 +66,8 @@ class WiredGameState {
     this.maxPlayers = 2,
     this.errorMessage,
     this.serverTurnStartedAt,
+    this.isChatMuted = false,
+    this.blockedSenders = const {},
   });
 
   WiredGameState copyWith({
@@ -74,6 +82,8 @@ class WiredGameState {
     String? errorMessage,
     DateTime? serverTurnStartedAt,
     bool clearTurnStartedAt = false,
+    bool? isChatMuted,
+    Set<String>? blockedSenders,
   }) =>
       WiredGameState(
         status: status ?? this.status,
@@ -88,6 +98,8 @@ class WiredGameState {
         serverTurnStartedAt: clearTurnStartedAt
             ? null
             : (serverTurnStartedAt ?? this.serverTurnStartedAt),
+        isChatMuted: isChatMuted ?? this.isChatMuted,
+        blockedSenders: blockedSenders ?? this.blockedSenders,
       );
 }
 
@@ -364,11 +376,79 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
   }
 
   /// Sends a chat message to the server (Wired only; no-op on other transports).
+  /// Also handles local UGC moderation slash commands (`/mute`, `/unmute`,
+  /// `/block <name>`, `/unblock <name>`, `/report <name>`).
   void sendChatMessage(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
+
+    final lower = trimmed.toLowerCase();
+    if (lower == '/mute') {
+      if (!state.isChatMuted) toggleChatMute();
+      return;
+    }
+    if (lower == '/unmute') {
+      if (state.isChatMuted) toggleChatMute();
+      return;
+    }
+    if (lower.startsWith('/block ')) {
+      final target = trimmed.substring(7).trim();
+      if (target.isNotEmpty) blockSender(target);
+      return;
+    }
+    if (lower.startsWith('/unblock ')) {
+      final target = trimmed.substring(9).trim();
+      if (target.isNotEmpty) unblockSender(target);
+      return;
+    }
+    if (lower.startsWith('/report ')) {
+      final target = trimmed.substring(8).trim();
+      if (target.isNotEmpty) reportSender(target);
+      return;
+    }
+
     final t = _transport;
     if (t is WiredServerService) t.sendChatMessage(trimmed);
+  }
+
+  /// Toggles hiding all incoming `CHAT>` messages locally in this session.
+  void toggleChatMute() {
+    final next = !state.isChatMuted;
+    state = state.copyWith(isChatMuted: next);
+    _addLog(next ? 'CHAT_MUTED' : 'CHAT_UNMUTED');
+  }
+
+  /// Hides all past and future chat lines from [senderName] in this session.
+  void blockSender(String senderName) {
+    final key = senderName.trim().toUpperCase();
+    if (key.isEmpty) return;
+    if (!state.blockedSenders.contains(key)) {
+      state = state.copyWith(blockedSenders: {...state.blockedSenders, key});
+    }
+    _addLog('ENTITY_BLOCKED: $senderName');
+  }
+
+  /// Restores chat visibility for a previously blocked [senderName].
+  void unblockSender(String senderName) {
+    final key = senderName.trim().toUpperCase();
+    if (!state.blockedSenders.contains(key)) return;
+    final updated = Set<String>.from(state.blockedSenders)..remove(key);
+    state = state.copyWith(blockedSenders: updated);
+    _addLog('ENTITY_UNBLOCKED: $senderName');
+  }
+
+  /// Records a local abuse report notice for [senderName] and blocks their
+  /// chat messages immediately so the player is protected without leaving the game.
+  void reportSender(String senderName, {bool alsoBlock = true}) {
+    final clean = senderName.trim();
+    if (clean.isEmpty) return;
+    if (alsoBlock) {
+      final key = clean.toUpperCase();
+      if (!state.blockedSenders.contains(key)) {
+        state = state.copyWith(blockedSenders: {...state.blockedSenders, key});
+      }
+    }
+    _addLog('ABUSE_REPORTED: $clean (ROOM:${state.roomCode})');
   }
 
   Future<void> leave() => _reset();
@@ -380,9 +460,28 @@ final wiredGameProvider =
     NotifierProvider<WiredGameNotifier, WiredGameState>(WiredGameNotifier.new);
 
 /// Isolated selector for terminal/chat log lines so HUD updates never rebuild
-/// the parent screen or 3D board subtree.
-final wiredGameLogProvider = Provider<List<String>>(
-  (ref) => ref.watch(wiredGameProvider.select((s) => s.logLines)),
+/// the parent screen or 3D board subtree. Filters out muted or blocked chat.
+final wiredGameLogProvider = Provider<List<String>>((ref) {
+  final (lines, muted, blocked) = ref.watch(
+    wiredGameProvider.select((s) => (s.logLines, s.isChatMuted, s.blockedSenders)),
+  );
+  if (!muted && blocked.isEmpty) return lines;
+  return lines.where((line) {
+    final contentIdx = line.indexOf('] ');
+    final content = contentIdx >= 0 ? line.substring(contentIdx + 2) : line;
+    if (!content.startsWith('CHAT>')) return true;
+    if (muted) return false;
+    final afterPrefix = content.substring(5);
+    final sepIdx = afterPrefix.indexOf('>');
+    if (sepIdx < 0) return true;
+    final senderKey = afterPrefix.substring(0, sepIdx).trim().toUpperCase();
+    return !blocked.contains(senderKey);
+  }).toList(growable: false);
+});
+
+/// Isolated selector for chat mute state so toggling mute only rebuilds the HUD.
+final wiredChatMutedProvider = Provider<bool>(
+  (ref) => ref.watch(wiredGameProvider.select((s) => s.isChatMuted)),
 );
 
 /// Watches [wiredGameProvider] while ignoring [WiredGameState.logLines] updates.

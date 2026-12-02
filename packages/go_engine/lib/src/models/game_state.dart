@@ -195,12 +195,35 @@ class GameState {
   factory GameState.fromJson(Map<String, dynamic> json) {
     final boardJson = json['board'] as Map<String, dynamic>;
     final boardSize = boardJson['size'] as int;
+    if (boardSize < 1 || boardSize > 19) {
+      throw FormatException('Invalid board size: $boardSize');
+    }
     final stonesRaw = boardJson['stones'] as Map<String, dynamic>;
     final stones = <Position, StoneColor>{};
     for (final entry in stonesRaw.entries) {
       final parts = entry.key.split(',');
-      final pos = Position(int.parse(parts[0]), int.parse(parts[1]));
-      stones[pos] = StoneColor.values.byName(entry.value as String);
+      if (parts.length != 2) {
+        throw FormatException('Invalid stone coordinate: ${entry.key}');
+      }
+      final x = int.parse(parts[0]);
+      final y = int.parse(parts[1]);
+      if (x < 0 || x >= boardSize || y < 0 || y >= boardSize) {
+        throw FormatException('Stone out of bounds: ($x,$y) for size $boardSize');
+      }
+      stones[Position(x, y)] = StoneColor.values.byName(entry.value as String);
+    }
+
+    final players = (json['players'] as List)
+        .map((p) => Player.fromJson(p as Map<String, dynamic>))
+        .toList();
+    if (players.isEmpty) {
+      throw const FormatException('GameState must have at least one player');
+    }
+    final currentPlayerIndex = json['currentPlayerIndex'] as int;
+    if (currentPlayerIndex < 0 || currentPlayerIndex >= players.length) {
+      throw FormatException(
+        'Invalid currentPlayerIndex: $currentPlayerIndex for ${players.length} players',
+      );
     }
 
     final boardHashes = (json['boardHashes'] as List<dynamic>?)
@@ -211,9 +234,8 @@ class GameState {
     return GameState(
       board: Board(size: boardSize, stones: stones),
       boardHashes: boardHashes,
-      players:
-          (json['players'] as List).map((p) => Player.fromJson(p as Map<String, dynamic>)).toList(),
-      currentPlayerIndex: json['currentPlayerIndex'] as int,
+      players: players,
+      currentPlayerIndex: currentPlayerIndex,
       subnets: Map<String, int>.from(json['subnets'] as Map),
       captureCount: Map<String, int>.from(json['captureCount'] as Map),
       patchShields: Map<String, int>.from((json['patchShields'] as Map?) ?? {}),

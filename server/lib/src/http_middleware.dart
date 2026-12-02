@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:shelf/shelf.dart';
 
 import 'geo_service.dart';
@@ -63,7 +66,19 @@ Middleware httpRateLimitMiddleware({
 }) {
   final nowFn = clock ?? DateTime.now;
   final counters = <String, List<DateTime>>{};
+  final rng = Random.secure();
+  final ipHashKey = List<int>.generate(32, (_) => rng.nextInt(256));
   var requestCounter = 0;
+
+  String hashIp(String raw) {
+    final source = raw.isNotEmpty ? raw : 'unknown';
+    return Hmac(sha256, ipHashKey)
+        .convert(utf8.encode(source))
+        .bytes
+        .take(8)
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+  }
 
   void sweepExpired(DateTime now) {
     counters.removeWhere((_, timestamps) {
@@ -78,11 +93,12 @@ Middleware httpRateLimitMiddleware({
           return innerHandler(request);
         }
 
-        // Reuse the same proxy-aware IP extraction as ws_handler.
+        // Reuse the same proxy-aware IP extraction as ws_handler, then hash
+        // with a process-ephemeral key so raw IPs are never retained in RAM.
         final connInfo = request.context['shelf.io.connection_info']
             as HttpConnectionInfo?;
         final rawIp = extractIp(request.headers, connInfo);
-        final ip = rawIp.isNotEmpty ? rawIp : 'unknown';
+        final ip = hashIp(rawIp);
 
         final now = nowFn();
 

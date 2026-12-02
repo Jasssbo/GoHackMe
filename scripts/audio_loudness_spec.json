@@ -1,0 +1,89 @@
+{
+  "description": "GoHackMe audio loudness specification (-16 LUFS cross-platform/mobile game mix target).",
+  "audio_root": "app/assets/audio",
+  "extensions": [".wav", ".mp3", ".ogg", ".flac", ".m4a", ".opus"],
+  "short_clip_threshold_sec": 0.45,
+  "default_category": "ui_sfx",
+  "categories": {
+    "impact_sfx": {
+      "description": "High-impact gameplay events (attacks, captures, win/loss stingers).",
+      "target_lufs": -16.0,
+      "min_lufs": -19.0,
+      "max_lufs": -13.0,
+      "short_clip_target_rms_db": -16.0,
+      "short_clip_min_rms_db": -20.0,
+      "short_clip_max_rms_db": -12.0,
+      "max_true_peak_dbtp": -1.0
+    },
+    "voice": {
+      "description": "Spoken prompts and vocal cues (mix anchor).",
+      "target_lufs": -16.0,
+      "min_lufs": -19.0,
+      "max_lufs": -14.0,
+      "short_clip_target_rms_db": -16.0,
+      "short_clip_min_rms_db": -20.0,
+      "short_clip_max_rms_db": -13.0,
+      "max_true_peak_dbtp": -1.0
+    },
+    "ui_sfx": {
+      "description": "Frequent gameplay and UI feedback (taps, stone placement, typing, beeps).",
+      "target_lufs": -22.0,
+      "min_lufs": -26.0,
+      "max_lufs": -18.0,
+      "short_clip_target_rms_db": -21.0,
+      "short_clip_min_rms_db": -26.0,
+      "short_clip_max_rms_db": -16.0,
+      "max_true_peak_dbtp": -2.0
+    },
+    "ambient": {
+      "description": "Background loops and low-intensity terminal ambience.",
+      "target_lufs": -26.0,
+      "min_lufs": -30.0,
+      "max_lufs": -22.0,
+      "short_clip_target_rms_db": -26.0,
+      "short_clip_min_rms_db": -30.0,
+      "short_clip_max_rms_db": -22.0,
+      "max_true_peak_dbtp": -3.0
+    },
+    "music": {
+      "description": "Background music tracks (sits ~6 dB below SFX/voice during gameplay).",
+      "target_lufs": -22.0,
+      "min_lufs": -25.0,
+      "max_lufs": -19.0,
+      "short_clip_target_rms_db": -22.0,
+      "short_clip_min_rms_db": -25.0,
+      "short_clip_max_rms_db": -19.0,
+      "max_true_peak_dbtp": -1.5
+    }
+  },
+  "rules": [
+    { "pattern": "atk_*", "category": "impact_sfx" },
+    { "pattern": "capture.*", "category": "impact_sfx" },
+    { "pattern": "game_win.*", "category": "impact_sfx" },
+    { "pattern": "game_over.*", "category": "impact_sfx" },
+
+    { "pattern": "boot-sequence/1-4-*", "category": "voice" },
+    { "pattern": "boot-sequence/2-*", "category": "voice" },
+    { "pattern": "boot-sequence/4-*", "category": "voice" },
+
+    { "pattern": "boot-sequence/1-3-*", "category": "ambient" },
+    { "pattern": "boot-sequence/1-5-*", "category": "ambient" },
+
+    { "pattern": "boot-sequence/1-1-*", "category": "ui_sfx" },
+    { "pattern": "boot-sequence/1-2-*", "category": "ui_sfx" },
+    { "pattern": "boot-sequence/3-*", "category": "ui_sfx" },
+    { "pattern": "boot-sequence/typing-name/*", "category": "ui_sfx" },
+    { "pattern": "place_node.*", "category": "ui_sfx" },
+    { "pattern": "pass_turn.*", "category": "ui_sfx" },
+    { "pattern": "turn_start.*", "category": "ui_sfx" },
+    { "pattern": "menu_select.*", "category": "ui_sfx" },
+    { "pattern": "connect.*", "category": "ui_sfx" },
+    { "pattern": "timebomb_tick.*", "category": "ui_sfx" },
+    { "pattern": "boot_beep.*", "category": "ui_sfx" },
+
+    { "pattern": "music/*", "category": "music" },
+    { "pattern": "bgm_*", "category": "music" },
+    { "pattern": "*_bgm.*", "category": "music" },
+    { "pattern": "*_music.*", "category": "music" }
+  ]
+}

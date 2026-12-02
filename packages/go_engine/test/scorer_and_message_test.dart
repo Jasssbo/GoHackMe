@@ -122,5 +122,34 @@ void main() {
       expect(action.type, AttackType.worm);
       expect(action.targetPosition, isNull);
     });
+
+    test('GameState.fromJson rejects out-of-bounds boardSize, stones, and player index', () {
+      final valid = GameState.newGame(
+        players: const [
+          Player(id: 'p1', displayName: 'Alice'),
+          Player(id: 'p2', displayName: 'Bob'),
+        ],
+        boardSize: 9,
+      ).toJson();
+
+      final hugeBoard = Map<String, dynamic>.from(valid)
+        ..['board'] = {'size': 1000000, 'stones': <String, dynamic>{}};
+      expect(() => GameState.fromJson(hugeBoard), throwsFormatException);
+
+      final zeroBoard = Map<String, dynamic>.from(valid)
+        ..['board'] = {'size': 0, 'stones': <String, dynamic>{}};
+      expect(() => GameState.fromJson(zeroBoard), throwsFormatException);
+
+      final badStone = Map<String, dynamic>.from(valid)
+        ..['board'] = {'size': 9, 'stones': {'9,0': 'p1'}};
+      expect(() => GameState.fromJson(badStone), throwsFormatException);
+
+      final badIndex = Map<String, dynamic>.from(valid)
+        ..['currentPlayerIndex'] = 5;
+      expect(() => GameState.fromJson(badIndex), throwsFormatException);
+
+      final noPlayers = Map<String, dynamic>.from(valid)..['players'] = [];
+      expect(() => GameState.fromJson(noPlayers), throwsFormatException);
+    });
   });
 }

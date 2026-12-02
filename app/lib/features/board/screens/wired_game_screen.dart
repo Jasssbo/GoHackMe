@@ -184,6 +184,13 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
           },
           onChatSend: (text) =>
               ref.read(wiredGameProvider.notifier).sendChatMessage(text),
+          chatMutedProvider: wiredChatMutedProvider,
+          onToggleChatMute: () =>
+              ref.read(wiredGameProvider.notifier).toggleChatMute(),
+          onBlockSender: (name) =>
+              ref.read(wiredGameProvider.notifier).blockSender(name),
+          onReportSender: (name) =>
+              ref.read(wiredGameProvider.notifier).reportSender(name),
         );
 
       case WiredStatus.over:

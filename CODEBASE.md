@@ -157,14 +157,15 @@ correct — it just replaces whatever it had.
 
 ```
 bin/server.dart         ← Entry point. Shelf HTTP + CORS. Mounts WS handler.
-lib/src/ws_handler.dart ← Upgrades HTTP → WebSocket. Rate-limiting, size guard,
-                          UUID validation. Routes messages to GameRoom.
+lib/src/ws_handler.dart ← Upgrades HTTP → WebSocket. Global & per-IP connection/room
+                          caps, ephemeral IP hashing (zero raw IP logging), rate-limiting,
+                          64 KB size guard, UUID validation, chat filtering. Routes to GameRoom.
+lib/src/chat_filter.dart← Lightweight word-boundary UGC filter for Wired chat & display names.
 lib/src/room_manager.dart← HashMap<roomId, GameRoom>. Creates, looks up, and
-                           reaps rooms. Enforces a hard room cap; room creation
-                           beyond the limit returns `null` and the caller sends
-                           `SERVER_FULL` before closing the channel cleanly.
+                           reaps rooms. Enforces global (`50`) and per-IP (`5`) room caps.
 lib/src/game_room.dart  ← One room. Holds the GameState. Fans out broadcasts.
-                           Calls GameEngine on each client action.
+                           Calls GameEngine on each client action. Gates startGame &
+                           validated restoreGame on host identity.
 lib/src/discovery_service.dart ← UDP beacon for LAN auto-discovery.
 ```
 
@@ -185,19 +186,12 @@ Client ──GameMessage──► ws_handler ──route──► GameRoom
 
 `ws_handler` applies six guards on every WebSocket message before it touches game logic:
 
-1. **Connection cap** — a server-side limit on concurrent WebSocket connections. New connections
-   beyond the cap are rejected with `SERVER_FULL` before any state is allocated.
-2. **Size guard** — oversized messages are rejected. Prevents memory exhaustion.
-3. **Rate limit** — connections that send messages too rapidly are dropped.
-4. **UUID format** — `playerId` must be a valid UUID v4. Prevents log injection.
-5. **Server-verified identity** — the server ignores the `playerId` field in action
-   messages. It uses the `connectedPlayerId` stored at `joinRoom` time.
-   A client cannot impersonate another player.
-6. **Single-room enforcement** — a WebSocket session may only call `joinRoom` once.
-   A second `joinRoom` is rejected with `ALREADY_CONNECTED`, preventing presence
-   leaks if a client sends two joins before the first room can be cleaned up.
-
-The `_validatePlayerAndRoom()` helper consolidates rules 4 and 5.
+1. **Connection & room caps (global + per-IP)** — caps concurrent WebSocket connections (`200` global → `SERVER_FULL`; `12` per IP → `TOO_MANY_CONNECTIONS`) and active rooms (`50` global → `SERVER_FULL`; `5` per IP → `TOO_MANY_ROOMS`) before allocating state.
+2. **Size guard** — messages over 64 KB (`65536` bytes) are rejected (`MESSAGE_TOO_LARGE`). Prevents memory exhaustion.
+3. **Rate limit** — connections exceeding `20` msg/s are dropped (`RATE_LIMITED`); chat is additionally capped at `100` msgs / 5 min (`CHAT_RATE_LIMITED`) and passed through `filterChatText()`.
+4. **UUID & room format** — `playerId` must be a valid UUID v4 and `roomId` must match `^[A-Za-z0-9\-]{4,64}$`. Prevents log injection.
+5. **Server-verified identity & host gating** — the server ignores the `playerId` field in action messages and uses the `connectedPlayerId` stored at `joinRoom` time. Both `startGame` and `restoreGame` require verified host identity (`NOT_HOST`), and `restoreGame` validates board size (`9..19`), player count (`2..4`), playable phase, and resource/effect bounds (`INVALID_RESTORE_STATE`).
+6. **Single-room enforcement** — a WebSocket session may only call `joinRoom` once (`ALREADY_CONNECTED`).
 
 Additionally, the HTTP pipeline (`bin/server.dart`) applies three middleware layers
 before any request reaches the router:
@@ -206,16 +200,19 @@ before any request reaches the router:
 - **Security headers** — `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
   `Strict-Transport-Security: max-age=31536000; includeSubDomains`. `X-Powered-By`
   is suppressed to avoid stack fingerprinting.
-- **HTTP rate limit** — per-IP rate limiting across `/rooms`, `/stats`, `/health`.
+- **HTTP rate limit** — per-IP rate limiting (`120` req/min) across `/rooms`, `/stats`, `/health`.
   Returns HTTP 429 with a `Retry-After` header on breach. WebSocket upgrades are excluded
-  (they have their own per-connection limits above).
+  (they have their own per-IP and per-connection limits above).
 
 Node geolocation (for the lobby globe pin) uses **self-reported country nodes**
 with coarse jitter sent by the client in `joinRoom` — zero external IP
 geolocation APIs (`ipapi.co`, `ip-api.com`, etc.) are ever contacted. Proxy-aware
-IP extraction (`extractIp` in `geo_service.dart`) is used solely for per-IP HTTP
-rate limiting. Optional bearer-token auth for `GET /stats` is enabled via the
-`STATS_TOKEN` environment variable.
+IP extraction (`extractIp` in `geo_service.dart`) is immediately hashed in RAM
+using a per-boot `Random.secure()` HMAC-SHA256 key strictly for HTTP rate
+limiting and per-IP WebSocket/room caps — raw IP addresses are never logged to
+stdout or persisted to disk. Optional bearer-token auth for `GET /stats` is
+enabled via the `STATS_TOKEN` environment variable. The production Docker image
+runs the AOT binary as an unprivileged non-root user (`gohackme`, UID `10001`).
 
 **Host-only force-start:** `GameRoom.forceStart({required String requesterId})`
 checks that the caller is the room's host (the first player to join). Any guest
@@ -448,7 +445,7 @@ the actual UDP sender address, not to an address in the payload.)
 
 **TCP buffer guard:** each client connection buffers incoming bytes in a
 `StringBuffer` until a newline terminates a message. The buffer is capped at
-`_kMaxLanMessageBytes = 8 192` bytes. If a peer sends a frameless stream
+`_kMaxLanMessageBytes = 65 536` bytes (64 KB). If a peer sends a frameless stream
 beyond this limit the socket is destroyed immediately, preventing memory
 exhaustion on the host device.
 
@@ -646,8 +643,8 @@ cancels the timer, and immediately sends a full `gameStateUpdate(log: 'RECONNECT
 | External dependency | None | Render.com (or any Docker host) |
 | NAT / firewall sensitivity | None | None — client always initiates outbound WS |
 | Encryption | None (trusted LAN assumed) | TLS mandatory (`wss://`) |
-| Message size cap | 8 KB (TCP buffer guard) | 4 KB (WebSocket guard) |
-| Rate limiting | None (trusted peers) | Per-connection WebSocket + per-IP HTTP rate limiting |
+| Message size cap | 64 KB (TCP buffer guard) | 64 KB (WebSocket guard) |
+| Rate limiting | None (trusted peers) | Per-connection WS burst/chat + per-IP WS/room/HTTP caps |
 | Identity verification | Socket-bound `playerId` | Socket-bound `playerId` + UUID v4 regex |
 
 
