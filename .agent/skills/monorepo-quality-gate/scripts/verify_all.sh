@@ -61,7 +61,11 @@ require_cmd() {
 
 run_engine() {
   require_cmd dart
-  echo "==> [1/3] packages/go_engine: analyze & test"
+  echo "==> [1/3] packages/go_engine: purity check, analyze & test"
+  if grep -rnE "(import|export)[[:space:]]+['\"](dart:(io|ui)|package:flutter/)" "${REPO_ROOT}/packages/go_engine/lib/"; then
+    echo "ERROR: packages/go_engine/lib/ must remain 100% pure Dart (no dart:io, dart:ui, or package:flutter imports)." >&2
+    exit 1
+  fi
   pushd "${REPO_ROOT}/packages/go_engine" >/dev/null
   if [[ "${SKIP_PUB_GET}" == "false" ]]; then
     dart pub get

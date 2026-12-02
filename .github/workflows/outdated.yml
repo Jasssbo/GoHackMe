@@ -6,11 +6,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: outdated-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     name: "outdated — ${{ matrix.label }}"
     runs-on: ubuntu-latest
-    # Run all three packages in parallel; don't stop if one reports outdated deps.
+    timeout-minutes: 15
+    # Run all three packages in parallel; don't stop if one fails to query pub.dev.
     strategy:
       fail-fast: false
       matrix:
@@ -46,7 +51,15 @@ jobs:
         working-directory: ${{ matrix.dir }}
 
       - name: Check outdated packages
-        # continue-on-error: outdated deps are informational — never block a build.
-        run: ${{ matrix.tool }} pub outdated
+        # Informational report written to the workflow Job Summary; never blocks.
+        env:
+          NO_COLOR: "1"
+        run: |
+          {
+            echo "### Outdated packages — \`${{ matrix.label }}\` (\`${{ matrix.dir }}\`)"
+            echo '```text'
+            ${{ matrix.tool }} pub outdated
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
         working-directory: ${{ matrix.dir }}
         continue-on-error: true

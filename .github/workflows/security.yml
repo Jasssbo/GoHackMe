@@ -22,6 +22,7 @@ jobs:
   dependency-audit:
     name: Dependency audit (OSV-Scanner)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       OSV_SCANNER_VERSION: v2.3.3
     steps:
@@ -36,10 +37,11 @@ jobs:
           sudo install -m 0755 osv-scanner_linux_amd64 /usr/local/bin/osv-scanner
           rm -f osv-scanner_linux_amd64 osv-scanner_SHA256SUMS
 
+      # Note: packages/go_engine is a zero-runtime-dep library whose pubspec.lock
+      # is gitignored, so only tracked application lockfiles are passed to -L.
       - name: Scan pubspec lockfiles
         run: |
           osv-scanner scan \
-            -L packages/go_engine/pubspec.lock \
             -L server/pubspec.lock \
             -L app/pubspec.lock
 
@@ -47,22 +49,43 @@ jobs:
   secret-scan:
     name: Secret scanning (TruffleHog)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
+      - name: Determine TruffleHog scan mode
+        id: scan_mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE" ] && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null; then
+            echo "mode=diff" >> "$GITHUB_OUTPUT"
+            echo "base=$PR_BASE" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "$ZERO_SHA" ] \
+               && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null \
+               && git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then
+            echo "mode=diff" >> "$GITHUB_OUTPUT"
+            echo "base=$PUSH_BEFORE" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: TruffleHog OSS (diff scan on PR / push)
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000')
+        if: steps.scan_mode.outputs.mode == 'diff'
         uses: trufflesecurity/trufflehog@v3.90.0
         with:
           path: ./
-          base: ${{ github.event.pull_request.base.sha || github.event.before }}
+          base: ${{ steps.scan_mode.outputs.base }}
           head: HEAD
           extra_args: --only-verified
 
-      - name: TruffleHog OSS (full history scan on schedule / dispatch)
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.before == '0000000000000000000000000000000000000000')
+      - name: TruffleHog OSS (full history scan on schedule / dispatch / force-push)
+        if: steps.scan_mode.outputs.mode == 'full'
         uses: trufflesecurity/trufflehog@v3.90.0
         with:
           path: ./

@@ -5,20 +5,22 @@ on:
     branches: ["main"]
   pull_request:
     branches: ["main"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Cancel any in-flight run for the same ref so pushes don't queue up.
+# Cancel superseded PR runs so rapid pushes don't queue up, while letting main pushes finish.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # ── Zero-Data Privacy & Secret Hygiene ────────────────────────────────────
   privacy-audit:
     name: "Privacy & secret hygiene"
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -29,11 +31,12 @@ jobs:
   audio-loudness:
     name: "Audio — loudness & true-peak audit"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - name: Ensure ffmpeg is installed
-        run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - name: Ensure ffmpeg & ffprobe are installed
+        run: (command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null) || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
 
       - name: Audit audio loudness & run script tests
         run: |
@@ -44,12 +47,26 @@ jobs:
   engine:
     name: "Engine — analyze & test"
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
       - uses: dart-lang/setup-dart@v1
         with:
           sdk: stable
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: pub-engine-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.yaml') }}
+          restore-keys: pub-engine-${{ runner.os }}-
+
+      - name: Verify pure-Dart purity (no dart:io, dart:ui, or flutter)
+        run: |
+          if grep -rnE "(import|export)[[:space:]]+['\"](dart:(io|ui)|package:flutter/)" packages/go_engine/lib/; then
+            echo "::error::packages/go_engine/lib/ must remain 100% pure Dart (no dart:io, dart:ui, or package:flutter imports)."
+            exit 1
+          fi
 
       - name: Install dependencies
         run: dart pub get
@@ -65,8 +82,9 @@ jobs:
 
   # ── Dart server ───────────────────────────────────────────────────────────
   server:
-    name: "Server — analyze & test"
+    name: "Server — analyze, test & AOT compile"
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: engine          # only run if the engine is clean
     steps:
       - uses: actions/checkout@v4
@@ -78,13 +96,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
-          key: pub-server-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.lock', 'server/pubspec.lock') }}
+          key: pub-server-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.yaml', 'server/pubspec.lock') }}
           restore-keys: pub-server-${{ runner.os }}-
-
-      # go_engine is a local path dependency — resolve it first.
-      - name: Install engine dependencies
-        run: dart pub get
-        working-directory: packages/go_engine
 
       - name: Install server dependencies
         run: dart pub get
@@ -98,10 +111,34 @@ jobs:
         run: dart test --reporter=expanded
         working-directory: server
 
+      - name: Verify AOT binary compilation
+        run: dart compile exe bin/server.dart -o /tmp/gohackme_server
+        working-directory: server
+
+  # ── Production server Docker image ────────────────────────────────────────
+  docker:
+    name: "Server — Docker image build"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: engine          # only run if the engine is clean
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build production server image
+        run: docker build --tag gohackme-server:ci .
+
+      - name: Verify non-root runtime user & executable binary
+        run: |
+          CONTAINER_UID="$(docker run --rm --entrypoint id gohackme-server:ci -u)"
+          echo "Container UID: ${CONTAINER_UID}"
+          test "${CONTAINER_UID}" = "10001"
+          docker run --rm --entrypoint test gohackme-server:ci -x /usr/local/bin/gohackme_server
+
   # ── Flutter app ───────────────────────────────────────────────────────────
   app:
     name: "App — analyze & test"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: engine          # only run if the engine is clean
     steps:
       - uses: actions/checkout@v4
@@ -114,7 +151,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
-          key: pub-app-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.lock', 'app/pubspec.lock') }}
+          key: pub-app-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.yaml', 'app/pubspec.lock') }}
           restore-keys: pub-app-${{ runner.os }}-
 
       - name: Install dependencies
