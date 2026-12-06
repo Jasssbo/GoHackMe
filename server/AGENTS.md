@@ -5,11 +5,11 @@
 ## Module Map
 
 - `bin/server.dart`: Shelf HTTP router (`/ws`, `/health`, `/stats`, `/rooms`), middleware wiring, SIGTERM graceful shutdown, and LAN UDP beacon startup.
-- `lib/src/http_middleware.dart`: CORS, security headers, per-IP HTTP rate limiter with stale-entry eviction, and optional Bearer-token auth for `/stats` (`STATS_TOKEN`).
+- `lib/src/http_middleware.dart`: CORS, security headers, per-IP HTTP rate limiter with stale-entry eviction (capped at `4096` tracked IP buckets), and optional Bearer-token auth for `/stats` (`STATS_TOKEN`).
 - `lib/src/ws_handler.dart`: WebSocket upgrade, connection/size/burst/chat guards, ping/pong liveness, UUID v4 / RoomId validation, and routing to `GameRoom`.
 - `lib/src/room_manager.dart`: In-memory `Map<String, GameRoom>`, hard active-room cap, 2-hour inactivity reaping, and `/rooms` summary projection.
-- `lib/src/game_room.dart`: Authoritative `GameState` owner, host-only `startGame`/`restoreGame`, turn timer (`15s` default / `5s` under `PSYCHE`) synced via UTC `turnStartedAt`, pre-game host disconnect dissolution (`ROOM_CLOSED`), and mid-game 30-second reconnect window.
-- `lib/src/geo_service.dart`: Proxy-aware IP extraction (`CF-Connecting-IP` → `X-Real-IP` → first non-private `X-Forwarded-For` → socket remote IP) and `GeoResult` container for self-reported country coordinates.
+- `lib/src/game_room.dart`: Authoritative `GameState` owner, host-only `startGame`/`restoreGame`, turn timer (`15s` default / `5s` under `PSYCHE`) synced via UTC `turnStartedAt`, pre-game host disconnect dissolution (`ROOM_CLOSED`), and mid-game 30-second reconnect window authenticated via per-player secret `reconnectToken` (`INVALID_RECONNECT_TOKEN`).
+- `lib/src/geo_service.dart`: Peer-gated, right-to-left hop-counted IP extraction (`TRUSTED_PROXY_HOPS`, `TRUST_CF_HEADER`, and automatic Render `RENDER=true` detection; zero-trust default) and `GeoResult` container for self-reported country coordinates.
 - `lib/src/chat_filter.dart`: Lightweight word-boundary UGC content filter applied to Wired chat messages and display names.
 - `lib/src/discovery_service.dart`: Optional LAN UDP discovery beacon.
 

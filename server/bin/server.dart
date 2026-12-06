@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,7 +11,13 @@ import 'package:gohackme_server/src/http_middleware.dart';
 import 'package:gohackme_server/src/room_manager.dart';
 import 'package:gohackme_server/src/ws_handler.dart';
 
-void main() async {
+void main() {
+  runZonedGuarded(_main, (err, st) {
+    stderr.writeln('[UNCAUGHT] $err\n$st');
+  });
+}
+
+Future<void> _main() async {
   final port = int.parse(Platform.environment['PORT'] ?? '8080');
   final statsToken = Platform.environment['STATS_TOKEN'];
   final roomManager = RoomManager();

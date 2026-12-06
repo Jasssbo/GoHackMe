@@ -19,6 +19,7 @@ export 'src/engine/attack_system.dart';
 export 'src/engine/game_engine.dart';
 export 'src/engine/game_event.dart';
 export 'src/engine/bot_player.dart';
+export 'src/engine/save_restore.dart';
 
 // ── Messages (shared client↔server protocol) ────────────────────────────────
 export 'src/messages/game_message.dart';

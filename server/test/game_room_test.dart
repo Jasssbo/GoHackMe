@@ -241,13 +241,51 @@ void main() {
         displayName: 'Bob',
         boardSize: 9,
       ).toJsonString());
+      final p2PrivateJoin = await nextMatching(
+        p2Msgs,
+        (m) =>
+            m.type == MessageType.playerJoined &&
+            (m.payload['player'] as Map<String, dynamic>?)?['id'] == p2Id,
+      );
+      final p2Token = p2PrivateJoin.payload['reconnectToken'] as String?;
+      expect(p2Token, isNotNull);
+      expect(p2Token, isNotEmpty);
+
+      // P1 must receive P2's playerJoined broadcast WITHOUT P2's secret token.
+      final p1ObservedP2Join = await nextMatching(
+        p1Msgs,
+        (m) =>
+            m.type == MessageType.playerJoined &&
+            (m.payload['player'] as Map<String, dynamic>?)?['id'] == p2Id,
+      );
+      expect(p1ObservedP2Join.payload.containsKey('reconnectToken'), isFalse);
+
       await nextMatching(p2Msgs, (m) => m.type == MessageType.gameStateUpdate);
 
       // P2 disconnects mid-game.
       await ws2.sink.close();
       await nextMatching(p1Msgs, (m) => m.type == MessageType.playerLeft);
 
-      // P2 reconnects with a fresh socket using the same playerId.
+      // Hijack attempt with P2's public UUID but without P2's reconnectToken must fail.
+      final wsHijack = WebSocketChannel.connect(Uri.parse(wsUrl));
+      addTearDown(wsHijack.sink.close);
+      await wsHijack.ready;
+      final hijackMsgs = <GameMessage>[];
+      final subHijack = wsHijack.stream
+          .map((raw) => GameMessage.fromJsonString(raw as String))
+          .listen(hijackMsgs.add);
+      addTearDown(subHijack.cancel);
+      wsHijack.sink.add(GameMessage.joinRoom(
+        playerId: p2Id,
+        roomId: roomId,
+        displayName: 'Hijacker',
+        boardSize: 9,
+      ).toJsonString());
+      final hijackErr =
+          await nextMatching(hijackMsgs, (m) => m.type == MessageType.error);
+      expect(hijackErr.payload['reason'], 'INVALID_RECONNECT_TOKEN');
+
+      // P2 reconnects with a fresh socket using the same playerId + reconnectToken.
       final ws2Rejoin = WebSocketChannel.connect(Uri.parse(wsUrl));
       addTearDown(ws2Rejoin.sink.close);
       await ws2Rejoin.ready;
@@ -263,12 +301,47 @@ void main() {
         roomId: roomId,
         displayName: 'Bob',
         boardSize: 9,
+        reconnectToken: p2Token,
       ).toJsonString());
 
       final syncMsg = await nextMatching(
           rejoinMsgs, (m) => m.type == MessageType.gameStateUpdate);
       expect(syncMsg.payload['log'], 'RECONNECTED');
+      // A transient disconnect must NOT forfeit the match.
+      expect(GameState.fromJson(syncMsg.payload['state'] as Map<String, dynamic>).phase,
+          isNot(GamePhase.scoring));
       expect(syncMsg.payload['turnStartedAt'], isA<int>());
+    });
+
+    test('malformed payload types do not crash the server process', () async {
+      final bad = WebSocketChannel.connect(Uri.parse(wsUrl));
+      addTearDown(bad.sink.close);
+      await bad.ready;
+      final badMsgs = <GameMessage>[];
+      final sub = bad.stream
+          .map((raw) => GameMessage.fromJsonString(raw as String))
+          .listen(badMsgs.add);
+      addTearDown(sub.cancel);
+
+      bad.sink.add(
+        '{"type":"joinRoom","playerId":"550e8400-e29b-41d4-a716-446655440201",'
+        '"roomId":"BADPAYLD1","payload":{"displayName":123,"boardSize":"x"}}',
+      );
+      bad.sink.add('{"type":"chat","payload":{"text":[]}}');
+      bad.sink.add('{"type":"claimSlot","payload":{"slotIndex":"zero"}}');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      // Server must still be alive and answer a fresh ping.
+      final ok = WebSocketChannel.connect(Uri.parse(wsUrl));
+      addTearDown(ok.sink.close);
+      await ok.ready;
+      final okMsgs = <GameMessage>[];
+      final sub2 = ok.stream
+          .map((raw) => GameMessage.fromJsonString(raw as String))
+          .listen(okMsgs.add);
+      addTearDown(sub2.cancel);
+      ok.sink.add(GameMessage.ping().toJsonString());
+      await nextMatching(okMsgs, (m) => m.type == MessageType.pong);
     });
   });
 }

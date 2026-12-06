@@ -67,6 +67,7 @@ class WiredServerService implements IGameTransport {
   Timer? _wakeTimer;
   Timer? _reconnectTimer;
   bool _disposed = false;
+  bool _isSocketConnected = false;
   int _reconnectAttempts = 0;
   int _wakeAttempts = 0;
   /// True once the socket has successfully connected at least once.  Used to
@@ -77,6 +78,7 @@ class WiredServerService implements IGameTransport {
   String? _playerId;
   String? _displayName;
   String? _roomCode;
+  String? _reconnectToken;
   int _boardSize = 19;
   int _maxPlayers = 2;
   double? _lat;
@@ -113,6 +115,9 @@ class WiredServerService implements IGameTransport {
     double? lon,
     String? country,
   }) async {
+    if (_playerId != playerId || _roomCode != roomCode) {
+      _reconnectToken = null;
+    }
     _playerId = playerId;
     _displayName = displayName;
     _roomCode = roomCode;
@@ -124,11 +129,23 @@ class WiredServerService implements IGameTransport {
     await _openSocket();
   }
 
+  /// Closes [ch] without awaiting `sink.close()`, which would otherwise block
+  /// until an in-flight `WebSocket.connect` to a sleeping Render proxy finishes.
+  void _abandonChannel(WebSocketChannel? ch, {bool alreadySubscribed = false}) {
+    if (ch == null) return;
+    if (!alreadySubscribed) {
+      ch.ready.ignore();
+      ch.stream.listen((_) {}, onError: (Object _) {}, cancelOnError: true);
+    }
+    unawaited(ch.sink.close().catchError((Object _) {}));
+  }
+
   Future<bool> _openSocket() async {
+    if (_disposed) return false;
     final base = AppConfig.wiredServerUrl;
     // Guard against unconfigured server URL.
     if (base.isEmpty) {
-      _errorCtrl.add('INVALID_SERVER_URL');
+      if (!_errorCtrl.isClosed) _errorCtrl.add('INVALID_SERVER_URL');
       return false;
     }
     // Convert http(s):// → ws(s)://.
@@ -136,32 +153,36 @@ class WiredServerService implements IGameTransport {
     // connections must use TLS.  http://localhost is allowed for local dev.
     final baseUri = Uri.tryParse(base);
     if (baseUri == null) {
-      _errorCtrl.add('INVALID_SERVER_URL');
+      if (!_errorCtrl.isClosed) _errorCtrl.add('INVALID_SERVER_URL');
       return false;
     }
     final isLocalhost =
         baseUri.host == 'localhost' || baseUri.host == '127.0.0.1';
     if (baseUri.scheme == 'http' && !isLocalhost) {
-      _errorCtrl.add('INSECURE_SERVER_URL');
+      if (!_errorCtrl.isClosed) _errorCtrl.add('INSECURE_SERVER_URL');
       return false;
     }
     final wsScheme = baseUri.scheme == 'https' ? 'wss' : 'ws';
     final uri = baseUri.replace(scheme: wsScheme, path: '/ws');
 
+    WebSocketChannel? candidate;
     try {
       // Connect is inside the try/catch so that a synchronous throw from the
       // WebSocket library (e.g. SocketException on Linux with an invalid host)
       // is caught here rather than propagating out of _openSocket().
-      _channel = WebSocketChannel.connect(uri);
-      await _channel!.ready.timeout(const Duration(seconds: 8));
+      candidate = WebSocketChannel.connect(uri);
+      _channel = candidate;
+      await candidate.ready.timeout(const Duration(seconds: 8));
     } catch (e) {
-      await _channel?.sink.close();
-      _channel = null;
+      if (identical(_channel, candidate)) {
+        _channel = null;
+        _abandonChannel(candidate);
+      }
       // Only show the "waking up" UX for the initial connection to a potentially
       // sleeping Render.com server.  Mid-game reconnects are driven by
       // _scheduleReconnect() up to _kMaxReconnectAttempts.
-      if (!_hasConnectedOnce) {
-        if (!_disposed && _wakeAttempts < _kMaxWakeAttempts) {
+      if (!_hasConnectedOnce && !_disposed) {
+        if (_wakeAttempts < _kMaxWakeAttempts) {
           _wakeAttempts++;
           _logCtrl.add('WAKE_ATTEMPT: $_wakeAttempts/$_kMaxWakeAttempts');
           _errorCtrl.add('WAKING_UP');
@@ -175,10 +196,18 @@ class WiredServerService implements IGameTransport {
       }
       return false;
     }
+    if (_disposed || !identical(_channel, candidate)) {
+      if (identical(_channel, candidate)) {
+        _channel = null;
+        _abandonChannel(candidate);
+      }
+      return false;
+    }
     _hasConnectedOnce = true;
+    _isSocketConnected = true;
     _wakeAttempts = 0;
 
-    _sub = _channel!.stream.listen(
+    _sub = candidate.stream.listen(
       _handleMessage,
       onDone: _onDone,
       onError: _onWsError,
@@ -186,7 +215,7 @@ class WiredServerService implements IGameTransport {
     );
 
     // Announce ourselves; server creates the room if it doesn't exist.
-    _channel!.sink.add(GameMessage.joinRoom(
+    candidate.sink.add(GameMessage.joinRoom(
       playerId: _playerId!,
       roomId: _roomCode!,
       displayName: _displayName!,
@@ -195,6 +224,7 @@ class WiredServerService implements IGameTransport {
       lat: _lat,
       lon: _lon,
       country: _country,
+      reconnectToken: _reconnectToken,
     ).toJsonString());
 
     _logCtrl.add('UPLINK_ESTABLISHED');
@@ -204,7 +234,15 @@ class WiredServerService implements IGameTransport {
   // ── Incoming messages ─────────────────────────────────────────────────────
 
   void _handleMessage(dynamic raw) {
-    if (raw is! String) return;
+    try {
+      _handleMessageUnsafe(raw);
+    } catch (e) {
+      if (!_logCtrl.isClosed) _logCtrl.add('INVALID_PAYLOAD: $e');
+    }
+  }
+
+  void _handleMessageUnsafe(dynamic raw) {
+    if (_disposed || raw is! String) return;
     GameMessage msg;
     try {
       msg = GameMessage.fromJsonString(raw);
@@ -242,6 +280,10 @@ class WiredServerService implements IGameTransport {
             id: p['id'] as String? ?? '',
             displayName: p['displayName'] as String? ?? '?',
           );
+          final tok = msg.payload['reconnectToken'];
+          if (player.id == _playerId && tok is String && tok.isNotEmpty) {
+            _reconnectToken = tok;
+          }
           if (!_players.any((e) => e.id == player.id)) {
             _players.add(player);
             _playersCtrl.add([..._players]);
@@ -284,12 +326,14 @@ class WiredServerService implements IGameTransport {
 
   void _onDone() {
     if (_disposed) return;
+    _isSocketConnected = false;
     if (!_logCtrl.isClosed) _logCtrl.add('DISCONNECTED');
     _scheduleReconnect();
   }
 
   void _onWsError(Object e) {
     if (_disposed) return;
+    _isSocketConnected = false;
     if (!_logCtrl.isClosed) _logCtrl.add('WS_ERROR: $e');
     _scheduleReconnect();
   }
@@ -297,23 +341,31 @@ class WiredServerService implements IGameTransport {
   void _scheduleReconnect() {
     if (_disposed || _reconnectTimer?.isActive == true) return;
     if (_reconnectAttempts >= _kMaxReconnectAttempts) {
-      _errorCtrl.add('SERVER_DISCONNECTED');
+      if (!_errorCtrl.isClosed) _errorCtrl.add('SERVER_DISCONNECTED');
       return;
     }
     // Clear stale player list so it is rebuilt from server announcements
     // after reconnection — players who left while we were disconnected
     // would otherwise persist as ghost entries.
     _players.clear();
-    _playersCtrl.add([]);
+    if (!_playersCtrl.isClosed) _playersCtrl.add([]);
     _reconnectAttempts++;
-    _logCtrl
-        .add('RECONNECT_ATTEMPT: $_reconnectAttempts/$_kMaxReconnectAttempts');
+    if (!_logCtrl.isClosed) {
+      _logCtrl
+          .add('RECONNECT_ATTEMPT: $_reconnectAttempts/$_kMaxReconnectAttempts');
+    }
     _reconnectTimer = Timer(Duration(seconds: _reconnectAttempts * 3), () async {
+      _reconnectTimer = null;
       if (_disposed) return;
-      await _sub?.cancel();
-      await _channel?.sink.close();
+      final prevChannel = _channel;
+      final hadSub = _sub != null;
+      final subCancel = _sub?.cancel();
       _channel = null;
       _sub = null;
+      if (subCancel != null) {
+        unawaited(subCancel.catchError((Object _) {}));
+      }
+      _abandonChannel(prevChannel, alreadySubscribed: hadSub);
       final connected = await _openSocket();
       if (_disposed) return;
       if (connected) {
@@ -328,11 +380,13 @@ class WiredServerService implements IGameTransport {
 
   @override
   void sendAction(GameMessage msg) {
+    if (_disposed) return;
     _channel?.sink.add(msg.toJsonString());
   }
 
   /// Sends a chat message to the current room.
   void sendChatMessage(String text) {
+    if (_disposed) return;
     final pid = _playerId;
     final room = _roomCode;
     if (pid == null || room == null) return;
@@ -341,19 +395,55 @@ class WiredServerService implements IGameTransport {
     );
   }
 
-  // ── Dispose ───────────────────────────────────────────────────────────────
+  // ── Lifecycle & Dispose ───────────────────────────────────────────────────
+
+  @override
+  void onAppResumed() {
+    if (_disposed || _isSocketConnected || _playerId == null || _roomCode == null) {
+      return;
+    }
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _wakeTimer?.cancel();
+    _wakeTimer = null;
+    _reconnectAttempts = 0;
+    if (!_hasConnectedOnce) _wakeAttempts = 0;
+
+    final prevChannel = _channel;
+    final hadSub = _sub != null;
+    final subCancel = _sub?.cancel();
+    _channel = null;
+    _sub = null;
+    if (subCancel != null) {
+      unawaited(subCancel.catchError((Object _) {}));
+    }
+    _abandonChannel(prevChannel, alreadySubscribed: hadSub);
+
+    if (!_logCtrl.isClosed) _logCtrl.add('LIFECYCLE_RESUMED — RECONNECTING');
+    unawaited(_openSocket().then((connected) {
+      if (_disposed || connected) return;
+      if (_hasConnectedOnce) _scheduleReconnect();
+    }));
+  }
 
   @override
   Future<void> dispose() async {
     _disposed = true;
+    _isSocketConnected = false;
+    _reconnectToken = null;
     _wakeTimer?.cancel();
     _wakeTimer = null;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
-    await _sub?.cancel();
-    await _channel?.sink.close();
+    final prevChannel = _channel;
+    final hadSub = _sub != null;
+    final subCancel = _sub?.cancel();
     _channel = null;
     _sub = null;
+    if (subCancel != null) {
+      unawaited(subCancel.catchError((Object _) {}));
+    }
+    _abandonChannel(prevChannel, alreadySubscribed: hadSub);
     if (!_stateCtrl.isClosed) await _stateCtrl.close();
     if (!_logCtrl.isClosed) await _logCtrl.close();
     if (!_errorCtrl.isClosed) await _errorCtrl.close();

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:go_engine/go_engine.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -31,7 +32,14 @@ class GameRoom {
   /// reconnect window.  The room stays alive until their timers expire.
   final _disconnectedPlayerIds = <String>{};
   final _reconnectTimers = <String, Timer>{};
+  final _reconnectTokens = <String, String>{};
   static const _kReconnectGrace = Duration(seconds: 30);
+  static final _rng = Random.secure();
+
+  static String _generateReconnectToken() => List<int>.generate(
+        16,
+        (_) => _rng.nextInt(256),
+      ).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
   // ── Turn timer ────────────────────────────────────────────────────────────
   Timer? _turnTimer;
@@ -84,9 +92,18 @@ class GameRoom {
   /// Adds [player] to the room and registers their [channel].
   ///
   /// Returns an error string if the room is full or already started.
-  String? addPlayer(Player player, WebSocketChannel channel) {
+  String? addPlayer(
+    Player player,
+    WebSocketChannel channel, {
+    String? reconnectToken,
+  }) {
     // Reconnect: player was in the game but temporarily disconnected.
     if (_disconnectedPlayerIds.contains(player.id)) {
+      final expectedToken = _reconnectTokens[player.id];
+      if (expectedToken != null && reconnectToken != expectedToken) {
+        _log('room:$id', 'rejected reconnect for ${player.id}: INVALID_RECONNECT_TOKEN');
+        return 'INVALID_RECONNECT_TOKEN';
+      }
       _disconnectedPlayerIds.remove(player.id);
       _reconnectTimers[player.id]?.cancel();
       _reconnectTimers.remove(player.id);
@@ -112,15 +129,34 @@ class GameRoom {
 
     _players.add(player);
     _connections[player.id] = channel;
+    final token = _generateReconnectToken();
+    _reconnectTokens[player.id] = token;
     // First to join is the room host.
     _hostPlayerId ??= player.id;
     _log('room:$id', 'player joined: ${player.id} (${player.displayName}) [${_players.length}/$maxPlayers]');
 
-    _broadcast(GameMessage(
+    // Send the secret reconnectToken privately to the joining socket only.
+    channel.sink.add(GameMessage(
+      type: MessageType.playerJoined,
+      roomId: id,
+      payload: {
+        'player': player.toJson(),
+        'playerCount': _players.length,
+        'reconnectToken': token,
+      },
+    ).toJsonString());
+
+    final publicJoinMsg = GameMessage(
       type: MessageType.playerJoined,
       roomId: id,
       payload: {'player': player.toJson(), 'playerCount': _players.length},
-    ));
+    ).toJsonString();
+    for (final entry in _connections.entries) {
+      if (entry.key == player.id) continue;
+      try {
+        entry.value.sink.add(publicJoinMsg);
+      } catch (_) {}
+    }
 
     // Auto-start when room is full
     if (isFull && !isStarted) {
@@ -168,6 +204,7 @@ class GameRoom {
       _reconnectTimers[playerId] = Timer(_reconnectGrace, () {
         _disconnectedPlayerIds.remove(playerId);
         _reconnectTimers.remove(playerId);
+        _reconnectTokens.remove(playerId);
         _players.removeWhere((p) => p.id == playerId);
         // Also remove the timed-out player from the live GameState so their
         // turn slot does not become an infinitely-stalling ghost.
@@ -197,6 +234,17 @@ class GameRoom {
           roomId: id,
           payload: {'playerId': playerId, 'reason': 'TIMED_OUT'},
         ));
+        // Forfeit only after the grace period expires without reconnection.
+        final activeCount = _players.length - _disconnectedPlayerIds.length;
+        if (_state != null &&
+            _state!.phase != GamePhase.scoring &&
+            _players.isNotEmpty &&
+            activeCount <= 1) {
+          _log('room:$id',
+              'LAST_ENTITY_STANDING (after grace expiry) — game ends by forfeit');
+          _turnTimer?.cancel();
+          _broadcastGameOver();
+        }
         if (isEmpty) onEmpty();
       });
       _broadcast(GameMessage(
@@ -204,14 +252,6 @@ class GameRoom {
         roomId: id,
         payload: {'playerId': playerId},
       ));
-      // If only one player remains active, end the game immediately — no need
-      // to wait for the 15-second turn timer.
-      final activeCount = _players.length - _disconnectedPlayerIds.length;
-      if (activeCount <= 1 && _players.length > 1) {
-        _log('room:$id', 'LAST_ENTITY_STANDING (on disconnect) — game ends by forfeit');
-        _turnTimer?.cancel();
-        _broadcastGameOver();
-      }
       return;
     }
 
@@ -227,6 +267,8 @@ class GameRoom {
       }
       _connections.clear();
       _players.clear();
+      _claimedSlots.clear();
+      _reconnectTokens.clear();
       for (final t in _reconnectTimers.values) {
         t.cancel();
       }
@@ -239,6 +281,8 @@ class GameRoom {
     // Pre-game guest or player not found: immediate removal.
     _log('room:$id', 'player left (pre-game): $playerId');
     _players.removeWhere((p) => p.id == playerId);
+    _claimedSlots.remove(playerId);
+    _reconnectTokens.remove(playerId);
     _broadcast(GameMessage(
       type: MessageType.playerLeft,
       roomId: id,
@@ -344,11 +388,9 @@ class GameRoom {
       if (_state!.phase == GamePhase.attack) {
         result = GameEngine.pass(_state!, playerId);
       } else {
-        // hijackedVictimPlacement: auto-pass is not valid in this phase;
-        // the turn timer cannot resolve it. Log and wait for the next tick.
-        _log('room:$id', 'TURN_TIMEOUT: cannot auto-resolve phase=${_state!.phase.name} for player=$playerId');
-        _resetTurnTimer(); // keep the clock running
-        return;
+        // hijackedVictimPlacement: pass is invalid; auto-place the hijacked
+        // stone (or cancel the hijack) so the room never stalls.
+        result = GameEngine.autoResolveHijackedPlacement(_state!);
       }
       if (result is ActionSuccess) {
         _state = result.newState;
@@ -368,86 +410,15 @@ class GameRoom {
           return;
         }
         _resetTurnTimer();
+      } else {
+        // Never leave the clock dead if auto-resolution unexpectedly failed.
+        _log('room:$id', 'TURN_TIMEOUT: auto-resolve failed for player=$playerId');
+        _resetTurnTimer();
       }
     });
   }
 
   // ── Restore-from-save API ─────────────────────────────────────────────────
-
-  static const _kMaxRestoredResource = 500;
-  static const _kMaxRestoredEffects = 32;
-  static const _kMaxRestoredEffectTurns = 20;
-  static const _kMaxRestoredTurnNumber = 10000;
-
-  /// Validates that an untrusted client-supplied [savedState] obeys server
-  /// invariants before seeding a restore room.
-  static bool _isValidRestoredState(GameState state) {
-    if (state.board.size < 9 || state.board.size > 19) return false;
-    if (state.players.length < 2 || state.players.length > 4) return false;
-
-    final playerIds = <String>{};
-    for (final p in state.players) {
-      if (p.id.isEmpty || !playerIds.add(p.id)) return false;
-    }
-
-    if (state.currentPlayerIndex < 0 ||
-        state.currentPlayerIndex >= state.players.length) {
-      return false;
-    }
-    if (state.phase != GamePhase.attack &&
-        state.phase != GamePhase.hijackedVictimPlacement) {
-      return false;
-    }
-    if (state.turnNumber < 1 || state.turnNumber > _kMaxRestoredTurnNumber) {
-      return false;
-    }
-    if (state.consecutivePasses < 0 ||
-        state.consecutivePasses >= state.players.length) {
-      return false;
-    }
-
-    for (final pos in state.board.stones.keys) {
-      if (!state.board.isInBounds(pos)) return false;
-    }
-
-    bool validResourceMap(Map<String, int> map) {
-      if (map.length > state.players.length) return false;
-      for (final e in map.entries) {
-        if (!playerIds.contains(e.key)) return false;
-        if (e.value < 0 || e.value > _kMaxRestoredResource) return false;
-      }
-      return true;
-    }
-
-    if (!validResourceMap(state.subnets)) return false;
-    if (!validResourceMap(state.captureCount)) return false;
-    if (!validResourceMap(state.patchShields)) return false;
-
-    if (state.backdoorBy.length > state.players.length) return false;
-    for (final e in state.backdoorBy.entries) {
-      if (!playerIds.contains(e.key)) return false;
-      if (e.value != null && !playerIds.contains(e.value)) return false;
-    }
-
-    if (state.activeEffects.length > _kMaxRestoredEffects) return false;
-    for (final ef in state.activeEffects) {
-      if (!playerIds.contains(ef.targetPlayerId)) return false;
-      if (ef.turnsRemaining < 0 ||
-          ef.turnsRemaining > _kMaxRestoredEffectTurns) {
-        return false;
-      }
-      if (ef.anchorPosition != null &&
-          !state.board.isInBounds(ef.anchorPosition!)) {
-        return false;
-      }
-      if (ef.hijackedByPlayerId != null &&
-          !playerIds.contains(ef.hijackedByPlayerId)) {
-        return false;
-      }
-    }
-
-    return true;
-  }
 
   /// Seeds this room with [savedState] from a previously saved game.
   ///
@@ -462,7 +433,7 @@ class GameRoom {
     if (hostPlayerId != _hostPlayerId) return 'NOT_HOST';
     if (_state != null) return 'GAME_ALREADY_STARTED';
     if (_savedState != null) return 'RESTORE_ALREADY_SEEDED';
-    if (!_isValidRestoredState(savedState)) return 'INVALID_RESTORE_STATE';
+    if (!SaveRestore.isValid(savedState)) return 'INVALID_RESTORE_STATE';
     if (hostSlotIndex < 0 || hostSlotIndex >= savedState.players.length) {
       return 'INVALID_HOST_SLOT';
     }
@@ -504,46 +475,8 @@ class GameRoom {
 
   /// Builds a remapped [GameState] using the new player IDs and broadcasts it.
   void _startRestored(GameState saved) {
-    // Build old-id → new-id mapping from the claimed slots.
-    final idRemap = <String, String>{};
-    for (final entry in _claimedSlots.entries) {
-      final newId = entry.key;
-      final slotIdx = entry.value;
-      final oldId = saved.players[slotIdx].id;
-      idRemap[oldId] = newId;
-    }
-
-    String remap(String id) => idRemap[id] ?? id;
-    String? remapNullable(String? id) => id == null ? null : remap(id);
-
-    // Rebuild ordered player list preserving slot order and sanitising names.
-    final newPlayers = List.generate(saved.players.length, (i) {
-      final oldPlayer = saved.players[i];
-      final newId = idRemap[oldPlayer.id] ?? oldPlayer.id;
-      final cleanName =
-          oldPlayer.displayName.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '');
-      final safeName =
-          cleanName.length > 32 ? cleanName.substring(0, 32) : cleanName;
-      return Player(id: newId, displayName: safeName.isEmpty ? 'Unknown' : safeName);
-    });
-
-    _state = saved.copyWith(
-      players: newPlayers,
-      subnets: {for (final e in saved.subnets.entries) remap(e.key): e.value},
-      captureCount: {for (final e in saved.captureCount.entries) remap(e.key): e.value},
-      patchShields: {for (final e in saved.patchShields.entries) remap(e.key): e.value},
-      backdoorBy: {
-        for (final e in saved.backdoorBy.entries)
-          remap(e.key): remapNullable(e.value)
-      },
-      activeEffects: saved.activeEffects.map((ef) => ActiveEffect(
-        type: ef.type,
-        targetPlayerId: remap(ef.targetPlayerId),
-        turnsRemaining: ef.turnsRemaining,
-        anchorPosition: ef.anchorPosition,
-        hijackedByPlayerId: remapNullable(ef.hijackedByPlayerId),
-      )).toList(),
-    );
+    _state = SaveRestore.remap(saved, _claimedSlots);
+    final newPlayers = _state!.players;
 
     _log('room:$id', 'game RESTORED — ${newPlayers.length} players from save');
     _resetTurnTimer();
@@ -626,6 +559,8 @@ class GameRoom {
     }
     _reconnectTimers.clear();
     _disconnectedPlayerIds.clear();
+    _claimedSlots.clear();
+    _reconnectTokens.clear();
   }
 
   void _sendError(String? playerId, String reason) {

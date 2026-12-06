@@ -1,0 +1,21 @@
+# Render.com Blueprint — GoHackMe "The Wired" authoritative server.
+# Docs: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: gohackme-wired
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      # Render's ingress chain is Cloudflare edge -> Render internal LB (2 hops),
+      # and Cloudflare overwrites CF-Connecting-IP / True-Client-IP at ingress.
+      - key: TRUSTED_PROXY_HOPS
+        value: "2"
+      - key: TRUST_CF_HEADER
+        value: "1"
+      - key: LOG_REQUESTS
+        value: "0"
+      # Auto-generates a strong Bearer secret protecting GET /stats.
+      - key: STATS_TOKEN
+        generateValue: true

@@ -1,4 +1,4 @@
-# GoHackMe `v0.5.0`
+# GoHackMe `v0.5.2`
 
 A cyberpunk/hacking-themed multiplayer Go variant for mobile and desktop.
 Players conquer subnets and launch cyberattacks on opponents' territory — wrapped in a neon-noir aesthetic inspired by *Serial Experiments Lain* and BitBurner's IPvGO minigame.

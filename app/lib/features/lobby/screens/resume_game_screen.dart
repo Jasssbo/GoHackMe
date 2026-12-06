@@ -45,15 +45,13 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
   Position? _lastPlaced;
   final _attackGlitch = ValueNotifier<int>(0);
   bool _restoreSent = false;
+  VoidCallback? _leaveSession;
 
   @override
   void dispose() {
     _attackGlitch.dispose();
-    if (widget.mode == ResumeGameMode.wired) {
-      ref.read(wiredGameProvider.notifier).leave();
-    } else if (widget.mode == ResumeGameMode.lan) {
-      ref.read(lanGameProvider.notifier).leave();
-    }
+    _leaveSession?.call();
+    _leaveSession = null;
     super.dispose();
   }
 
@@ -63,7 +61,14 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
 
+  void _leaveToLobby(BuildContext context) {
+    _leaveSession?.call();
+    _leaveSession = null;
+    context.go(Routes.lobby);
+  }
+
   Future<void> _init() async {
+    if (!mounted) return;
     final save = widget.save;
 
     // ── Solo mode: restore directly into LocalGameNotifier ────────────────
@@ -82,25 +87,33 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
     final totalPlayers = save.state.players.length;
 
     if (widget.mode == ResumeGameMode.wired) {
-      await ref.read(wiredGameProvider.notifier).openAsHost(
-            playerId: playerId,
-            displayName: displayName,
-            boardSize: save.boardSize,
-            maxPlayers: totalPlayers,
-          );
+      final notifier = ref.read(wiredGameProvider.notifier);
+      final future = notifier.openAsHost(
+        playerId: playerId,
+        displayName: displayName,
+        boardSize: save.boardSize,
+        maxPlayers: totalPlayers,
+      );
+      final sid = notifier.sessionId;
+      _leaveSession = () => notifier.leave(onlyIfSessionId: sid);
+      await future;
     } else {
-      await ref.read(lanGameProvider.notifier).startAsHost(
-            playerId: playerId,
-            displayName: displayName,
-            boardSize: save.boardSize,
-            maxPlayers: totalPlayers,
-          );
+      final notifier = ref.read(lanGameProvider.notifier);
+      final future = notifier.startAsHost(
+        playerId: playerId,
+        displayName: displayName,
+        boardSize: save.boardSize,
+        maxPlayers: totalPlayers,
+      );
+      final sid = notifier.sessionId;
+      _leaveSession = () => notifier.leave(onlyIfSessionId: sid);
+      await future;
     }
   }
 
   /// Sends the restoreGame message once the transport is ready.
   void _sendRestore() {
-    if (_restoreSent || widget.mode == ResumeGameMode.solo) return;
+    if (!mounted || _restoreSent || widget.mode == ResumeGameMode.solo) return;
     _restoreSent = true;
     if (widget.mode == ResumeGameMode.wired) {
       ref.read(wiredGameProvider.notifier).restoreGame(
@@ -155,7 +168,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
       body: GlitchOverlay(
         burstSignal: _attackGlitch,
         child: gameState == null
-            ? const _ResumeBootScreen()
+            ? _ResumeBootScreen(onCancel: () => context.go(Routes.lobby))
             : (gameState.phase == GamePhase.finished ||
                     gameState.phase == GamePhase.scoring)
                 ? _ResumeGameOverPanel(
@@ -213,18 +226,19 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
     switch (ws.status) {
       case WiredStatus.idle:
       case WiredStatus.connecting:
+        return _ResumeBootScreen(onCancel: () => _leaveToLobby(context));
       case WiredStatus.waking:
-        return const _ResumeBootScreen();
+        return _ResumeBootScreen(
+          label: 'WAKING_UP_SERVER...',
+          onCancel: () => _leaveToLobby(context),
+        );
 
       case WiredStatus.waiting:
         return _ResumeWaitingPanel(
           save: widget.save,
           roomCode: ws.roomCode,
           connectedCount: ws.connectedPlayers.length,
-          onBack: () {
-            ref.read(wiredGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+          onBack: () => _leaveToLobby(context),
         );
 
       case WiredStatus.playing:
@@ -237,10 +251,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
           logLinesProvider: wiredGameLogProvider,
           lastPlaced: _lastPlaced,
           serverTurnStartedAt: ws.serverTurnStartedAt,
-          onExit: () {
-            ref.read(wiredGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+          onExit: () => _leaveToLobby(context),
           onPass: () => ref.read(wiredGameProvider.notifier).pass(),
           onSave: () => _saveGame(gs, ws.localPlayerId),
           onPlace: (pos) {
@@ -258,19 +269,13 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
       case WiredStatus.over:
         return _ResumeGameOverPanel(
           state: ws.gameState!,
-          onBack: () {
-            ref.read(wiredGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+          onBack: () => _leaveToLobby(context),
         );
 
       case WiredStatus.error:
         return _ResumeErrorPanel(
           message: ws.errorMessage ?? 'UNKNOWN_ERROR',
-          onBack: () {
-            ref.read(wiredGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+          onBack: () => _leaveToLobby(context),
         );
     }
   }
@@ -297,15 +302,12 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
   Widget _buildLanBody(BuildContext context, LanGameState ls) {
     switch (ls.status) {
       case LanGameStatus.idle:
-        return const _ResumeBootScreen();
+        return _ResumeBootScreen(onCancel: () => _leaveToLobby(context));
 
       case LanGameStatus.error:
         return _ResumeErrorPanel(
           message: ls.errorMessage ?? 'UNKNOWN_ERROR',
-          onBack: () {
-            ref.read(lanGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+          onBack: () => _leaveToLobby(context),
         );
 
       case LanGameStatus.waiting:
@@ -313,10 +315,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
           save: widget.save,
           roomCode: ls.roomCode,
           connectedCount: ls.connectedPlayers.length,
-          onBack: () {
-            ref.read(lanGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+          onBack: () => _leaveToLobby(context),
         );
 
       case LanGameStatus.over:
@@ -324,10 +323,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
           builder: (_, ref, __) => _ResumeGameOverPanel(
             state: ls.gameState!,
             logLines: ref.watch(lanGameLogProvider),
-            onBack: () {
-              ref.read(lanGameProvider.notifier).leave();
-              context.go(Routes.lobby);
-            },
+            onBack: () => _leaveToLobby(context),
           ),
         );
 
@@ -340,10 +336,7 @@ class _ResumeGameScreenState extends ConsumerState<ResumeGameScreen> {
           attackBurst: _attackGlitch,
           logLinesProvider: lanGameLogProvider,
           lastPlaced: _lastPlaced,
-          onExit: () {
-            ref.read(lanGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+          onExit: () => _leaveToLobby(context),
           onPass: () => ref.read(lanGameProvider.notifier).pass(),
           onSave: () => _saveGame(gs, ls.localPlayerId),
           onPlace: (pos) {
@@ -392,15 +385,13 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
   Position? _lastPlaced;
   final _attackGlitch = ValueNotifier<int>(0);
   bool _claimSent = false;
+  VoidCallback? _leaveSession;
 
   @override
   void dispose() {
     _attackGlitch.dispose();
-    if (widget.mode == ResumeGameMode.wired) {
-      ref.read(wiredGameProvider.notifier).leave();
-    } else {
-      ref.read(lanGameProvider.notifier).leave();
-    }
+    _leaveSession?.call();
+    _leaveSession = null;
     super.dispose();
   }
 
@@ -411,18 +402,29 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _connect());
   }
 
+  void _leaveToLobby(BuildContext context) {
+    _leaveSession?.call();
+    _leaveSession = null;
+    context.go(Routes.lobby);
+  }
+
   Future<void> _connect() async {
+    if (!mounted) return;
     final auth = ref.read(authProvider).valueOrNull;
     final playerId = auth?.playerId ?? const Uuid().v4();
     final rawName = auth?.displayName ?? '';
     final displayName = rawName.isNotEmpty ? rawName.toUpperCase() : 'ANONYMOUS';
 
     if (widget.mode == ResumeGameMode.wired) {
-      await ref.read(wiredGameProvider.notifier).joinWithCode(
-            roomCode: widget.roomCode,
-            playerId: playerId,
-            displayName: displayName,
-          );
+      final notifier = ref.read(wiredGameProvider.notifier);
+      final future = notifier.joinWithCode(
+        roomCode: widget.roomCode,
+        playerId: playerId,
+        displayName: displayName,
+      );
+      final sid = notifier.sessionId;
+      _leaveSession = () => notifier.leave(onlyIfSessionId: sid);
+      await future;
     }
     // LAN join: handled differently (via discovery + LanJoinScreen flow).
   }
@@ -542,13 +544,13 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
     if (isError) {
       return _ResumeErrorPanel(
         message: errorMsg ?? 'UNKNOWN_ERROR',
-        onBack: () => context.go(Routes.lobby),
+        onBack: () => _leaveToLobby(context),
       );
     }
     if (isOver && gameState != null) {
       return _ResumeGameOverPanel(
         state: gameState,
-        onBack: () => context.go(Routes.lobby),
+        onBack: () => _leaveToLobby(context),
       );
     }
     if (isPlaying && gameState != null) {
@@ -560,7 +562,7 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
         logLinesProvider: logLinesProvider,
         lastPlaced: _lastPlaced,
         serverTurnStartedAt: serverTurnStartedAt,
-        onExit: () => context.go(Routes.lobby),
+        onExit: () => _leaveToLobby(context),
         onPass: onPass,
         onSave: () => _saveGame(gameState, localPlayerId),
         onPlace: onPlace,
@@ -568,7 +570,7 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
         onChatSend: onChatSend,
       );
     }
-    return const _ResumeBootScreen();
+    return _ResumeBootScreen(onCancel: () => _leaveToLobby(context));
   }
 
   bool _pickerShown = false;
@@ -598,25 +600,46 @@ class _JoinResumeScreenState extends ConsumerState<JoinResumeScreen> {
 // ── Small helper screens ──────────────────────────────────────────────────
 
 class _ResumeBootScreen extends StatelessWidget {
-  const _ResumeBootScreen();
+  final String label;
+  final VoidCallback? onCancel;
+
+  const _ResumeBootScreen({
+    this.label = 'ESTABLISHING_UPLINK...',
+    this.onCancel,
+  });
 
   @override
-  Widget build(BuildContext context) => const Center(
+  Widget build(BuildContext context) => Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            CircularProgressIndicator(
+            const CircularProgressIndicator(
                 color: CyberpunkColors.cyan, strokeWidth: 1.5),
-            SizedBox(height: 16),
+            const SizedBox(height: 16),
             Text(
-              'ESTABLISHING_UPLINK...',
-              style: TextStyle(
+              label,
+              style: const TextStyle(
                 color: CyberpunkColors.cyanDim,
                 fontSize: 10,
                 letterSpacing: 2,
                 fontFamily: 'monospace',
               ),
             ),
+            if (onCancel != null) ...[
+              const SizedBox(height: 24),
+              TextButton(
+                onPressed: onCancel,
+                child: const Text(
+                  '< CANCEL',
+                  style: TextStyle(
+                    color: CyberpunkColors.cyanDim,
+                    fontSize: 9,
+                    fontFamily: 'monospace',
+                    letterSpacing: 1.5,
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       );

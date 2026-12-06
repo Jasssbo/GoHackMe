@@ -52,24 +52,20 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
   Position? _lastPlaced;
   final _attackGlitch = ValueNotifier<int>(0);
 
-  /// Cached notifier — safe to call in dispose() without touching [ref].
-  late final WiredGameNotifier _notifier;
+  /// Session-scoped teardown callback; safe to invoke in `dispose()` without [ref].
+  VoidCallback? _leaveSession;
 
   @override
   void dispose() {
     _attackGlitch.dispose();
-    // Ensure the server room is cleaned up whenever this screen leaves the tree,
-    // including Android back-button / system-gesture navigation that bypasses
-    // the in-app exit button.  Safe to call even if already left normally.
-    _notifier.leave();
+    _leaveSession?.call();
+    _leaveSession = null;
     super.dispose();
   }
 
   @override
   void initState() {
     super.initState();
-    // Cache the notifier before the widget might be disposed.
-    _notifier = ref.read(wiredGameProvider.notifier);
     if (widget.isHost) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _initHost());
     } else if (widget.initialRoomCode != null &&
@@ -80,32 +76,33 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
   }
 
   Future<void> _initHost() async {
+    if (!mounted) return;
     final auth = ref.read(authProvider).valueOrNull;
     final playerId = auth?.playerId ?? const Uuid().v4();
     final rawName = auth?.displayName ?? '';
     final displayName =
         rawName.isNotEmpty ? rawName.toUpperCase() : 'ANONYMOUS';
 
-    await ref.read(wiredGameProvider.notifier).openAsHost(
-          playerId: playerId,
-          displayName: displayName,
-          boardSize: widget.boardSize,
-          maxPlayers: widget.maxPlayers,
-        );
+    final notifier = ref.read(wiredGameProvider.notifier);
+    final future = notifier.openAsHost(
+      playerId: playerId,
+      displayName: displayName,
+      boardSize: widget.boardSize,
+      maxPlayers: widget.maxPlayers,
+    );
+    final sid = notifier.sessionId;
+    _leaveSession = () => notifier.leave(onlyIfSessionId: sid);
+    await future;
   }
 
   @override
   Widget build(BuildContext context) {
+    // Tear down only on actual engine/window exit (`detached`) — never on
+    // `inactive`/`paused` (which fire on desktop window unfocus).
     ref.listen<AppLifecycleState>(appLifecycleProvider, (previous, next) {
-      if (next == AppLifecycleState.paused ||
-          next == AppLifecycleState.inactive ||
-          next == AppLifecycleState.detached) {
-        final ws = ref.read(wiredGameProvider);
-        if (ws.role == WiredRole.host &&
-            (ws.status == WiredStatus.waiting ||
-                ws.status == WiredStatus.waking)) {
-          _notifier.leave();
-        }
+      if (next == AppLifecycleState.detached) {
+        _leaveSession?.call();
+        _leaveSession = null;
       }
     });
 
@@ -122,17 +119,24 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
   Widget _buildBody(BuildContext context, WiredGameState ws) {
     switch (ws.status) {
       case WiredStatus.idle:
-        // Host: brief flash before _initHost fires.
-        // Client: never reaches idle — goes straight to lobby browser.
+        // Host: brief flash before _initHost fires (always keep a cancel escape
+        // hatch so desktop windows without a system back button can never lock up).
+        // Client: goes straight to lobby browser.
         return widget.isHost
-            ? const _Spinner(label: 'INITIALISING...')
+            ? _Spinner(
+                label: 'INITIALISING...',
+                onCancel: () => _leave(context),
+              )
             : _LobbyBrowserScreen(
                 onJoin: _onClientJoin,
                 onBack: () => _leave(context),
               );
 
       case WiredStatus.connecting:
-        return const _Spinner(label: 'CONNECTING_TO_SERVER...');
+        return _Spinner(
+          label: 'CONNECTING_TO_SERVER...',
+          onCancel: () => _leave(context),
+        );
 
       case WiredStatus.waking:
         return _WakingPanel(onBack: () => _leave(context));
@@ -230,21 +234,27 @@ class _WiredGameScreenState extends ConsumerState<WiredGameScreen> {
   }
 
   Future<void> _onClientJoin(String code) async {
+    if (!mounted) return;
     final auth = ref.read(authProvider).valueOrNull;
     final playerId = auth?.playerId ?? const Uuid().v4();
     final rawName = auth?.displayName ?? '';
     final displayName =
         rawName.isNotEmpty ? rawName.toUpperCase() : 'ANONYMOUS';
 
-    await ref.read(wiredGameProvider.notifier).joinWithCode(
-          roomCode: code.trim().toUpperCase(),
-          playerId: playerId,
-          displayName: displayName,
-        );
+    final notifier = ref.read(wiredGameProvider.notifier);
+    final future = notifier.joinWithCode(
+      roomCode: code.trim().toUpperCase(),
+      playerId: playerId,
+      displayName: displayName,
+    );
+    final sid = notifier.sessionId;
+    _leaveSession = () => notifier.leave(onlyIfSessionId: sid);
+    await future;
   }
 
   void _leave(BuildContext context) {
-    ref.read(wiredGameProvider.notifier).leave();
+    _leaveSession?.call();
+    _leaveSession = null;
     context.go(Routes.lobby);
   }
 }
@@ -994,7 +1004,8 @@ class _WakingPanelState extends State<_WakingPanel> {
 
 class _Spinner extends StatelessWidget {
   final String label;
-  const _Spinner({required this.label});
+  final VoidCallback? onCancel;
+  const _Spinner({required this.label, this.onCancel});
 
   @override
   Widget build(BuildContext context) => Center(
@@ -1013,6 +1024,21 @@ class _Spinner extends StatelessWidget {
                     fontSize: 10,
                     letterSpacing: 2,
                     fontFamily: 'monospace')),
+            if (onCancel != null) ...[
+              const SizedBox(height: 24),
+              TextButton(
+                onPressed: onCancel,
+                child: const Text(
+                  '< CANCEL',
+                  style: TextStyle(
+                    color: _kIndigoDim,
+                    fontSize: 9,
+                    fontFamily: 'monospace',
+                    letterSpacing: 1.5,
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       );

@@ -27,5 +27,10 @@ abstract interface class IGameTransport {
   /// client it forwards the message over TCP.
   void sendAction(GameMessage msg);
 
+  /// Called when the app returns to the foreground (`AppLifecycleState.resumed`).
+  /// Socket-backed client transports should attempt immediate reconnection if
+  /// disconnected while suspended.
+  void onAppResumed();
+
   Future<void> dispose();
 }

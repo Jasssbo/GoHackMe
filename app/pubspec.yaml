@@ -2,7 +2,7 @@ name: gohackme
 description: >-
   GoHackMe – a cyberpunk/hacking-themed online multiplayer Go variant for
   mobile and desktop. Place stones, gain subnets, launch attacks.
-version: 0.5.0+2
+version: 0.5.2+3
 publish_to: none
 license: MIT
 

@@ -278,6 +278,56 @@ void main() {
       expect(state.hasEffect('new-2', AttackType.psyche), isTrue);
     });
 
+    test('pre-game disconnect frees claimed restore slot for replacement player',
+        () async {
+      final saved = buildSavedThreePlayerState();
+      final ch0 = _FakeWsChannel();
+      final ch1 = _FakeWsChannel();
+      final ch1b = _FakeWsChannel();
+      final ch2 = _FakeWsChannel();
+      addTearDown(() async {
+        await ch0.closeAll();
+        await ch1.closeAll();
+        await ch1b.closeAll();
+        await ch2.closeAll();
+      });
+
+      final room = GameRoom(id: 'RESTORE-LEAVE', boardSize: 9, onEmpty: () {});
+      addTearDown(room.dispose);
+
+      room.addPlayer(const Player(id: 'new-0', displayName: 'Alice'), ch0);
+      expect(
+        room.restoreFromSave(
+          savedState: saved,
+          hostSlotIndex: 0,
+          hostPlayerId: 'new-0',
+        ),
+        isNull,
+      );
+      room.addPlayer(const Player(id: 'new-1', displayName: 'Bob'), ch1);
+      expect(room.claimSlot(playerId: 'new-1', slotIndex: 1), isNull);
+
+      // new-1 disconnects before the game starts -> slot 1 must be freed.
+      room.removePlayer('new-1');
+
+      room.addPlayer(const Player(id: 'new-1b', displayName: 'Bob2'), ch1b);
+      room.addPlayer(const Player(id: 'new-2', displayName: 'Cara'), ch2);
+
+      // Replacement player can claim slot 1 without SLOT_ALREADY_CLAIMED.
+      expect(room.claimSlot(playerId: 'new-1b', slotIndex: 1), isNull);
+      expect(room.claimSlot(playerId: 'new-2', slotIndex: 2), isNull);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(room.isStarted, isTrue);
+      final restoreMsg = ch0.sentMessages.lastWhere(
+        (m) => m.type == MessageType.gameStateUpdate,
+      );
+      final state = GameState.fromJson(
+        restoreMsg.payload['state'] as Map<String, dynamic>,
+      );
+      expect(state.players.map((p) => p.id), ['new-0', 'new-1b', 'new-2']);
+    });
+
     test('restoreFromSave rejects non-host, double-seed, and forged GameStates',
         () async {
       final hostCh = _FakeWsChannel();
@@ -490,6 +540,148 @@ void main() {
         updates.last.payload['state'] as Map<String, dynamic>,
       );
       expect(nextState.currentPlayerId, 'p2');
+    });
+  });
+
+  group('GameRoom disconnect grace & hijack timeout', () {
+    GamePhase lastPhase(_FakeWsChannel ch) => GameState.fromJson(
+          ch.sentMessages
+              .lastWhere((m) => m.type == MessageType.gameStateUpdate)
+              .payload['state'] as Map<String, dynamic>,
+        ).phase;
+
+    test('transient disconnect does not forfeit; forfeit only after grace expiry',
+        () async {
+      final ch1 = _FakeWsChannel();
+      final ch2 = _FakeWsChannel();
+      addTearDown(() async {
+        await ch1.closeAll();
+        await ch2.closeAll();
+      });
+      final room = GameRoom(
+        id: 'GRACE-1',
+        boardSize: 9,
+        onEmpty: () {},
+        reconnectGrace: const Duration(milliseconds: 300),
+      );
+      addTearDown(room.dispose);
+      room.addPlayer(const Player(id: 'p1', displayName: 'A'), ch1);
+      room.addPlayer(const Player(id: 'p2', displayName: 'B'), ch2);
+      expect(room.isStarted, isTrue);
+
+      room.removePlayer('p2');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(lastPhase(ch1), isNot(GamePhase.scoring));
+      expect(ch1.sentMessages.any((m) => m.type == MessageType.gameOver),
+          isFalse);
+
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(lastPhase(ch1), GamePhase.scoring);
+      expect(ch1.sentMessages.any((m) => m.type == MessageType.gameOver),
+          isTrue);
+    });
+
+    test('reconnect within grace keeps the match alive and requires reconnectToken',
+        () async {
+      final ch1 = _FakeWsChannel();
+      final ch2 = _FakeWsChannel();
+      final chHijack = _FakeWsChannel();
+      final ch2b = _FakeWsChannel();
+      addTearDown(() async {
+        await ch1.closeAll();
+        await ch2.closeAll();
+        await chHijack.closeAll();
+        await ch2b.closeAll();
+      });
+      final room = GameRoom(
+        id: 'GRACE-2',
+        boardSize: 9,
+        onEmpty: () {},
+        reconnectGrace: const Duration(milliseconds: 300),
+      );
+      addTearDown(room.dispose);
+      room.addPlayer(const Player(id: 'p1', displayName: 'A'), ch1);
+      room.addPlayer(const Player(id: 'p2', displayName: 'B'), ch2);
+      await Future<void>.delayed(Duration.zero);
+
+      final p2Token = ch2.sentMessages
+          .firstWhere((m) => m.type == MessageType.playerJoined)
+          .payload['reconnectToken'] as String;
+      expect(p2Token, isNotEmpty);
+      // ch1's playerJoined broadcast for p2 must not leak p2's secret token.
+      final p1SeenP2 = ch1.sentMessages.firstWhere(
+        (m) =>
+            m.type == MessageType.playerJoined &&
+            (m.payload['player'] as Map<String, dynamic>)['id'] == 'p2',
+      );
+      expect(p1SeenP2.payload.containsKey('reconnectToken'), isFalse);
+
+      room.removePlayer('p2');
+      expect(
+        room.addPlayer(
+          const Player(id: 'p2', displayName: 'B'),
+          chHijack,
+          reconnectToken: 'wrong-token',
+        ),
+        'INVALID_RECONNECT_TOKEN',
+      );
+      expect(
+        room.addPlayer(
+          const Player(id: 'p2', displayName: 'B'),
+          ch2b,
+          reconnectToken: p2Token,
+        ),
+        isNull,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(ch1.sentMessages.any((m) => m.type == MessageType.gameOver),
+          isFalse);
+      expect(lastPhase(ch2b), isNot(GamePhase.scoring));
+    });
+
+    test('AFK hijacker on hijackedVictimPlacement is auto-resolved by timer',
+        () async {
+      final saved = GameState.newGame(
+        players: const [
+          Player(id: 'old-a', displayName: 'A'),
+          Player(id: 'old-b', displayName: 'B'),
+        ],
+        boardSize: 9,
+      ).copyWith(
+        phase: GamePhase.hijackedVictimPlacement,
+        backdoorBy: {'old-a': null, 'old-b': 'old-a'},
+      );
+      final ch1 = _FakeWsChannel();
+      final ch2 = _FakeWsChannel();
+      addTearDown(() async {
+        await ch1.closeAll();
+        await ch2.closeAll();
+      });
+      final room = GameRoom(
+        id: 'HIJACK-1',
+        boardSize: 9,
+        onEmpty: () {},
+        turnTimeout: const Duration(milliseconds: 150),
+      );
+      addTearDown(room.dispose);
+      room.addPlayer(const Player(id: 'n-a', displayName: 'A'), ch1);
+      expect(
+          room.restoreFromSave(
+              savedState: saved, hostSlotIndex: 0, hostPlayerId: 'n-a'),
+          isNull);
+      room.addPlayer(const Player(id: 'n-b', displayName: 'B'), ch2);
+      expect(room.isStarted, isTrue);
+      // Let the fake channel's async stream deliver the restore broadcast.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(lastPhase(ch1), GamePhase.hijackedVictimPlacement);
+
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final updates = ch1.sentMessages
+          .where((m) => m.type == MessageType.gameStateUpdate)
+          .toList();
+      final st = GameState.fromJson(
+          updates.last.payload['state'] as Map<String, dynamic>);
+      expect(st.phase, isNot(GamePhase.hijackedVictimPlacement));
     });
   });
 }

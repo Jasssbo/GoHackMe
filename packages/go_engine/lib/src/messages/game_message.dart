@@ -124,6 +124,7 @@ class GameMessage {
     double? lat,
     double? lon,
     String? country,
+    String? reconnectToken,
   }) =>
       GameMessage(
         type: MessageType.joinRoom,
@@ -136,6 +137,7 @@ class GameMessage {
           if (lat != null) 'lat': lat,
           if (lon != null) 'lon': lon,
           if (country != null) 'country': country,
+          if (reconnectToken != null) 'reconnectToken': reconnectToken,
         },
       );
 

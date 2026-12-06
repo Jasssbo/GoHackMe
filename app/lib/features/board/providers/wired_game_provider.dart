@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_engine/go_engine.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../core/lifecycle/app_lifecycle_provider.dart';
 import '../../../core/location/user_location_service.dart';
 import '../../../services/i_game_transport.dart';
 import '../../../services/connected_player.dart';
@@ -111,14 +113,31 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
 
   IGameTransport? _transport;
   final List<StreamSubscription> _subs = [];
+  int _sessionId = 0;
+
+  /// Monotonic identifier for the current active session.
+  /// Screens record the ID they started and pass `onlyIfSessionId` to [leave]
+  /// on `dispose()` so an exiting route's teardown never cancels a newer session.
+  int get sessionId => _sessionId;
 
   @override
   WiredGameState build() {
-    ref.onDispose(() {
-      for (final s in _subs) {
-        s.cancel();
+    ref.listen<AppLifecycleState>(appLifecycleProvider, (previous, next) {
+      if (next != AppLifecycleState.resumed || _transport == null) return;
+      if (state.status == WiredStatus.error &&
+          (state.errorMessage == 'SERVER_DISCONNECTED' ||
+              state.errorMessage == 'CONNECTION_FAILED')) {
+        state = state.copyWith(
+          status: state.gameState != null
+              ? WiredStatus.playing
+              : WiredStatus.waking,
+        );
       }
-      _transport?.dispose();
+      _transport?.onAppResumed();
+    });
+    ref.onDispose(() {
+      ++_sessionId;
+      unawaited(_detachCurrentTransport());
     });
     return const WiredGameState();
   }
@@ -132,7 +151,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
     required int boardSize,
     required int maxPlayers,
   }) async {
-    await _reset();
+    final mySession = _beginNewSession();
     final roomCode = const Uuid().v4().substring(0, 8).toUpperCase();
     final svc = WiredServerService();
     _transport = svc;
@@ -145,7 +164,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
       maxPlayers: maxPlayers,
     );
 
-    _subscribeToTransport();
+    _subscribeToTransport(mySession);
 
     final userLoc = ref.read(userLocationProvider).valueOrNull;
 
@@ -161,7 +180,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
         country: userLoc?.countryName,
       );
     } catch (e) {
-      if (state.status == WiredStatus.waking) {
+      if (_sessionId == mySession && state.status == WiredStatus.waking) {
         state = state.copyWith(
             status: WiredStatus.error, errorMessage: 'CONNECTION_FAILED');
       }
@@ -188,7 +207,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
     required String playerId,
     required String displayName,
   }) async {
-    await _reset();
+    final mySession = _beginNewSession();
     final svc = WiredServerService();
     _transport = svc;
 
@@ -199,7 +218,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
       roomCode: roomCode.toUpperCase(),
     );
 
-    _subscribeToTransport();
+    _subscribeToTransport(mySession);
 
     final userLoc = ref.read(userLocationProvider).valueOrNull;
 
@@ -213,7 +232,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
         country: userLoc?.countryName,
       );
     } catch (e) {
-      if (state.status == WiredStatus.waking) {
+      if (_sessionId == mySession && state.status == WiredStatus.waking) {
         state = state.copyWith(
             status: WiredStatus.error, errorMessage: 'CONNECTION_FAILED');
       }
@@ -266,13 +285,23 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
 
   // ── Subscriptions ─────────────────────────────────────────────────────────
 
-  void _subscribeToTransport() {
+  void _subscribeToTransport(int session) {
     final t = _transport!;
-    _subs.add(t.stateStream.listen(_onGameState));
-    _subs.add(t.logStream.listen(_onLog));
-    _subs.add(t.errorStream.listen(_onError));
-    _subs.add(t.playerListStream.listen(_onPlayerList));
-    _subs.add(t.turnStartedAtStream.listen(_onTurnStartedAt));
+    _subs.add(t.stateStream.listen((gs) {
+      if (_sessionId == session) _onGameState(gs);
+    }));
+    _subs.add(t.logStream.listen((line) {
+      if (_sessionId == session) _onLog(line);
+    }));
+    _subs.add(t.errorStream.listen((msg) {
+      if (_sessionId == session) _onError(msg);
+    }));
+    _subs.add(t.playerListStream.listen((players) {
+      if (_sessionId == session) _onPlayerList(players);
+    }));
+    _subs.add(t.turnStartedAtStream.listen((ts) {
+      if (_sessionId == session) _onTurnStartedAt(ts);
+    }));
   }
 
   void _onLog(String line) {
@@ -311,6 +340,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
       'VERSION_MISMATCH',
       'ROOM_FULL',
       'ROOM_CLOSED',
+      'INVALID_RECONNECT_TOKEN',
     };
     // Ignore non-fatal server errors during gameplay.
     if (state.status == WiredStatus.playing &&
@@ -341,14 +371,24 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
 
   // ── Reset / leave ─────────────────────────────────────────────────────────
 
-  Future<void> _reset() async {
-    for (final s in _subs) {
-      s.cancel();
-    }
+  int _beginNewSession() {
+    final next = ++_sessionId;
+    unawaited(_detachCurrentTransport());
+    return next;
+  }
+
+  Future<void> _detachCurrentTransport() {
+    final prevSubs = List<StreamSubscription<dynamic>>.from(_subs);
     _subs.clear();
-    await _transport?.dispose();
+    final prevTransport = _transport;
     _transport = null;
-    state = const WiredGameState();
+    for (final s in prevSubs) {
+      unawaited(s.cancel().catchError((Object _) {}));
+    }
+    if (prevTransport != null) {
+      return prevTransport.dispose();
+    }
+    return Future<void>.value();
   }
 
   /// Attaches a mock/fake [IGameTransport] directly for unit tests without
@@ -361,10 +401,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
     WiredRole role = WiredRole.host,
     WiredStatus initialStatus = WiredStatus.waiting,
   }) {
-    for (final s in _subs) {
-      s.cancel();
-    }
-    _subs.clear();
+    final mySession = _beginNewSession();
     _transport = transport;
     state = WiredGameState(
       status: initialStatus,
@@ -372,7 +409,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
       localPlayerId: localPlayerId,
       roomCode: roomCode,
     );
-    _subscribeToTransport();
+    _subscribeToTransport(mySession);
   }
 
   /// Sends a chat message to the server (Wired only; no-op on other transports).
@@ -451,7 +488,19 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
     _addLog('ABUSE_REPORTED: $clean (ROOM:${state.roomCode})');
   }
 
-  Future<void> leave() => _reset();
+  /// Tears down the active Wired session and resets state synchronously.
+  ///
+  /// When [onlyIfSessionId] is supplied (e.g. from a screen's `dispose()`),
+  /// this is a no-op if a newer session has already started on this notifier.
+  Future<void> leave({int? onlyIfSessionId}) {
+    if (onlyIfSessionId != null && onlyIfSessionId != _sessionId) {
+      return Future<void>.value();
+    }
+    ++_sessionId;
+    final disposeFuture = _detachCurrentTransport();
+    state = const WiredGameState();
+    return disposeFuture;
+  }
 }
 
 // ── Provider ──────────────────────────────────────────────────────────────

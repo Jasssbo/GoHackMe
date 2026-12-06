@@ -42,6 +42,17 @@ BotDifficulty parseBotDifficulty(String? raw) {
   return BotDifficulty.intermediate;
 }
 
+/// Validates `state.extra` for [Routes.resumeGame] and redirects invalid/null
+/// navigation (e.g. browser refresh or deep-link without extras) to [Routes.lobby].
+String? resumeGameRedirect(Object? extra) {
+  if (extra is! Map<String, dynamic> ||
+      extra['save'] is! SavedGame ||
+      extra['mode'] is! ResumeGameMode) {
+    return Routes.lobby;
+  }
+  return null;
+}
+
 final appRouter = GoRouter(
   initialLocation: Routes.auth,
   routes: [
@@ -122,6 +133,7 @@ final appRouter = GoRouter(
     GoRoute(
       path: Routes.resumeGame,
       name: 'resumeGame',
+      redirect: (_, state) => resumeGameRedirect(state.extra),
       builder: (context, state) {
         final extras = state.extra as Map<String, dynamic>;
         return ResumeGameScreen(

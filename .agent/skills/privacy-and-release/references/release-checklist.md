@@ -10,7 +10,7 @@
 - [ ] Android `app/android/app/build.gradle.kts`: `applicationId = "io.github.jasssbo.gohackme"`, `targetSdk = 35`, `minSdk` ≥ API 21 (`flutter.minSdkVersion`), R8 `isMinifyEnabled = true`, `isShrinkResources = true`.
 - [ ] `GoogleFonts.config.allowRuntimeFetching = false` is set in `app/lib/main.dart` so fonts never fall back to Google CDN.
 - [ ] iOS `PRODUCT_BUNDLE_IDENTIFIER` matches `io.github.jasssbo.gohackme` and App Store icon is 1024×1024 PNG with no alpha channel.
-- [ ] Android signing: `app/android/key.properties` exists locally ONLY (verify `git status` does not list it).
+- [ ] Android signing: `app/android/key.properties` exists locally ONLY (verify `git status` does not list it). Release builds now FAIL without it; CI smoke builds may pass `-PallowDebugSigning=true` (debug-signed, never ship).
 
 ## Release Build Commands
 

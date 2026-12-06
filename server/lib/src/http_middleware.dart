@@ -59,10 +59,17 @@ Middleware securityHeadersMiddleware() => (innerHandler) => (request) async {
 ///
 /// Periodically sweeps stale IP buckets so long-running deployments cannot
 /// accumulate unbounded memory from one-off client IPs.
+/// Maximum number of distinct IP buckets kept by [httpRateLimitMiddleware].
+const kMaxTrackedIps = 4096;
+
 Middleware httpRateLimitMiddleware({
   int maxRequests = kDefaultHttpRateLimit,
   Duration window = kDefaultHttpRateWindow,
   DateTime Function()? clock,
+  int maxTrackedIps = kMaxTrackedIps,
+  int? trustedProxyHops,
+  bool? trustCloudflareHeaders,
+  bool? trustProxy,
 }) {
   final nowFn = clock ?? DateTime.now;
   final counters = <String, List<DateTime>>{};
@@ -97,7 +104,13 @@ Middleware httpRateLimitMiddleware({
         // with a process-ephemeral key so raw IPs are never retained in RAM.
         final connInfo = request.context['shelf.io.connection_info']
             as HttpConnectionInfo?;
-        final rawIp = extractIp(request.headers, connInfo);
+        final rawIp = extractIp(
+          request.headers,
+          connInfo,
+          trustedProxyHops: trustedProxyHops,
+          trustCloudflareHeaders: trustCloudflareHeaders,
+          trustProxy: trustProxy,
+        );
         final ip = hashIp(rawIp);
 
         final now = nowFn();
@@ -125,6 +138,14 @@ Middleware httpRateLimitMiddleware({
           }
         }
 
+        // Hard cap on tracked keys: sweep stale first, then evict the oldest
+        // inserted bucket so spoofed/rotating IPs cannot grow memory unbounded.
+        if (!counters.containsKey(ip) && counters.length >= maxTrackedIps) {
+          sweepExpired(now);
+          while (counters.length >= maxTrackedIps) {
+            counters.remove(counters.keys.first);
+          }
+        }
         counters.putIfAbsent(ip, () => <DateTime>[]).add(now);
         return innerHandler(request);
       };

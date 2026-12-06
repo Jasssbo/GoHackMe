@@ -42,12 +42,15 @@ class LanGameScreen extends ConsumerStatefulWidget {
 class _LanGameScreenState extends ConsumerState<LanGameScreen> {
   Position? _lastPlaced;
   final _attackGlitch = ValueNotifier<int>(0);
+  VoidCallback? _leaveSession;
 
   bool get _isHost => widget.room == null;
 
   @override
   void dispose() {
     _attackGlitch.dispose();
+    _leaveSession?.call();
+    _leaveSession = null;
     super.dispose();
   }
 
@@ -58,26 +61,34 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
   }
 
   Future<void> _init() async {
+    if (!mounted) return;
     final auth = ref.read(authProvider).valueOrNull;
     final playerId = auth?.playerId ?? const Uuid().v4();
     final rawName = auth?.displayName ?? '';
     final displayName = rawName.isNotEmpty ? rawName.toUpperCase() : 'ANONYMOUS';
     final notifier = ref.read(lanGameProvider.notifier);
 
-    if (_isHost) {
-      await notifier.startAsHost(
-        playerId: playerId,
-        displayName: displayName,
-        boardSize: widget.boardSize,
-        maxPlayers: widget.maxPlayers,
-      );
-    } else {
-      await notifier.joinRoom(
-        room: widget.room!,
-        playerId: playerId,
-        displayName: displayName,
-      );
-    }
+    final future = _isHost
+        ? notifier.startAsHost(
+            playerId: playerId,
+            displayName: displayName,
+            boardSize: widget.boardSize,
+            maxPlayers: widget.maxPlayers,
+          )
+        : notifier.joinRoom(
+            room: widget.room!,
+            playerId: playerId,
+            displayName: displayName,
+          );
+    final sid = notifier.sessionId;
+    _leaveSession = () => notifier.leave(onlyIfSessionId: sid);
+    await future;
+  }
+
+  void _leave(BuildContext context) {
+    _leaveSession?.call();
+    _leaveSession = null;
+    context.go(Routes.lobby);
   }
 
   Future<void> _saveGame(LanGameState ls) async {
@@ -115,12 +126,12 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
   Widget _buildBody(BuildContext context, LanGameState ls) {
     switch (ls.status) {
       case LanGameStatus.idle:
-        return const _BootScreen();
+        return _BootScreen(onCancel: () => _leave(context));
 
       case LanGameStatus.error:
         return _ErrorPanel(
           message: ls.errorMessage ?? 'UNKNOWN_ERROR',
-          onBack: () => context.go(Routes.lobby),
+          onBack: () => _leave(context),
         );
 
       case LanGameStatus.waiting:
@@ -132,7 +143,7 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
             maxPlayers: ls.maxPlayers,
             logLines: ref.watch(lanGameLogProvider),
             onStart: _isHost ? () => ref.read(lanGameProvider.notifier).startGameNow() : null,
-            onBack: () => context.go(Routes.lobby),
+            onBack: () => _leave(context),
           ),
         );
 
@@ -142,7 +153,7 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
           builder: (_, ref, __) => _GameOverPanel(
             state: ls.gameState!,
             logLines: ref.watch(lanGameLogProvider),
-            onBack: () => context.go(Routes.lobby),
+            onBack: () => _leave(context),
           ),
         );
 
@@ -156,10 +167,7 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
           attackBurst: _attackGlitch,
           logLinesProvider: lanGameLogProvider,
           lastPlaced: _lastPlaced,
-          onExit: () {
-            ref.read(lanGameProvider.notifier).leave();
-            context.go(Routes.lobby);
-          },
+          onExit: () => _leave(context),
           onPass: () => ref.read(lanGameProvider.notifier).pass(),
           onSave: () => _saveGame(ls),
           onPlace: (pos) {
@@ -178,16 +186,37 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
 // ── _BootScreen ────────────────────────────────────────────────────────────
 
 class _BootScreen extends StatelessWidget {
-  const _BootScreen();
+  final VoidCallback? onCancel;
+  const _BootScreen({this.onCancel});
   @override
-  Widget build(BuildContext context) => const Center(
-        child: Text(
-          'ʕ•ᴥ•ʔ',
-          style: TextStyle(
-            color: CyberpunkColors.green,
-            fontSize: 28,
-            fontFamily: 'monospace',
-          ),
+  Widget build(BuildContext context) => Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'ʕ•ᴥ•ʔ',
+              style: TextStyle(
+                color: CyberpunkColors.green,
+                fontSize: 28,
+                fontFamily: 'monospace',
+              ),
+            ),
+            if (onCancel != null) ...[
+              const SizedBox(height: 24),
+              TextButton(
+                onPressed: onCancel,
+                child: const Text(
+                  '< CANCEL',
+                  style: TextStyle(
+                    color: CyberpunkColors.cyanDim,
+                    fontSize: 9,
+                    fontFamily: 'monospace',
+                    letterSpacing: 1.5,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
       );
 }

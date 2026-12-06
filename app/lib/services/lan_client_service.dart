@@ -31,7 +31,9 @@ class LanClientService implements IGameTransport {
   String? _lastPlayerId;
   String? _lastDisplayName;
   String? _lastRoomCode;
+  String? _reconnectToken;
   bool _disposed = false;
+  Timer? _reconnectTimer;
   int _reconnectAttempts = 0;
   static const _kMaxReconnectAttempts = 3;
 
@@ -67,6 +69,10 @@ class LanClientService implements IGameTransport {
     required String displayName,
     required String roomCode,
   }) async {
+    // Keep _reconnectToken only when reconnecting to the same session.
+    if (_lastPlayerId != playerId || _lastRoomCode != roomCode) {
+      _reconnectToken = null;
+    }
     // Store params so _scheduleReconnect() can retry the same connection.
     _lastHostAddress = hostAddress;
     _lastTcpPort = tcpPort;
@@ -74,7 +80,9 @@ class LanClientService implements IGameTransport {
     _lastDisplayName = displayName;
     _lastRoomCode = roomCode;
 
-    // Cancel any running keepalive before re-opening the socket.
+    // Cancel any running keepalive or pending reconnect timer before re-opening.
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _pingTimer?.cancel();
     _pingTimer = null;
 
@@ -93,6 +101,9 @@ class LanClientService implements IGameTransport {
 
     _socket = await Socket.connect(hostAddress, tcpPort,
         timeout: const Duration(seconds: 5));
+    try {
+      _socket!.setOption(SocketOption.tcpNoDelay, true);
+    } catch (_) {}
 
     _socketSub = _socket!.listen(
       _onData,
@@ -124,6 +135,7 @@ class LanClientService implements IGameTransport {
       playerId: playerId,
       roomId: roomCode,
       displayName: displayName,
+      reconnectToken: _reconnectToken,
     ));
 
     // Seed the local player list with ourselves.
@@ -144,13 +156,15 @@ class LanClientService implements IGameTransport {
   // ── Reconnection ───────────────────────────────────────────────────────────
 
   void _scheduleReconnect() {
-    if (_disposed || _reconnectAttempts >= _kMaxReconnectAttempts) {
+    if (_disposed || _reconnectTimer?.isActive == true) return;
+    if (_reconnectAttempts >= _kMaxReconnectAttempts) {
       _errorCtrl.add('HOST_DISCONNECTED');
       return;
     }
     _reconnectAttempts++;
     _logCtrl.add('RECONNECT_ATTEMPT: $_reconnectAttempts/$_kMaxReconnectAttempts');
-    Future.delayed(Duration(seconds: _reconnectAttempts * 3), () async {
+    _reconnectTimer = Timer(Duration(seconds: _reconnectAttempts * 3), () async {
+      _reconnectTimer = null;
       if (_disposed) return;
       try {
         await connect(
@@ -166,13 +180,37 @@ class LanClientService implements IGameTransport {
       }
     });
   }
+
+  @override
+  void onAppResumed() {
+    if (_disposed || _socket != null || _lastHostAddress == null) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnectAttempts = 0;
+    if (!_logCtrl.isClosed) _logCtrl.add('LIFECYCLE_RESUMED — RECONNECTING');
+    unawaited(
+      connect(
+        hostAddress: _lastHostAddress!,
+        tcpPort: _lastTcpPort!,
+        playerId: _lastPlayerId!,
+        displayName: _lastDisplayName!,
+        roomCode: _lastRoomCode!,
+      ).then((_) {
+        _reconnectAttempts = 0;
+      }).catchError((Object _) {
+        if (!_disposed) _scheduleReconnect();
+      }),
+    );
+  }
   // ── Send ──────────────────────────────────────────────────────────────────
 
   @override
   void sendAction(GameMessage msg) {
     try {
+      // Never call unawaited `_socket?.flush()`: IOSink.flush() binds the sink
+      // asynchronously and causes consecutive synchronous writes in the same
+      // microtask to throw StateError("StreamSink is bound to a stream").
       _socket?.write('${msg.toJsonString()}\n');
-      _socket?.flush();
     } catch (e) {
       _errorCtrl.add('SEND_ERROR: $e');
     }
@@ -208,6 +246,17 @@ class LanClientService implements IGameTransport {
   }
 
   void _handleLine(String line) {
+    try {
+      _handleLineUnsafe(line);
+    } catch (e) {
+      if (!_disposed && !_logCtrl.isClosed) {
+        _logCtrl.add('INVALID_PAYLOAD: $e');
+      }
+    }
+  }
+
+  void _handleLineUnsafe(String line) {
+    if (_disposed) return;
     GameMessage msg;
     try {
       msg = GameMessage.fromJsonString(line);
@@ -232,20 +281,26 @@ class LanClientService implements IGameTransport {
             _logCtrl.add('STATE_PARSE_ERROR: $e');
           }
         }
-        final log = msg.payload['log'] as String?;
-        if (log != null && log.isNotEmpty) _logCtrl.add(log);
+        final rawLog = msg.payload['log'];
+        if (rawLog is String && rawLog.isNotEmpty) _logCtrl.add(rawLog);
 
       case MessageType.error:
-        final reason =
-            msg.payload['reason'] as String? ?? 'UNKNOWN_ERROR';
+        final rawReason = msg.payload['reason'];
+        final reason = rawReason is String ? rawReason : 'UNKNOWN_ERROR';
         _errorCtrl.add(reason);
         _logCtrl.add('ERROR: $reason');
 
       case MessageType.playerJoined:
-        final player = msg.payload['player'] as Map<String, dynamic>?;
-        if (player != null) {
-          final id = player['id'] as String? ?? '';
-          final name = player['displayName'] as String? ?? '?';
+        final player = msg.payload['player'];
+        if (player is Map<String, dynamic>) {
+          final rawId = player['id'];
+          final rawName = player['displayName'];
+          final id = rawId is String ? rawId : '';
+          final name = rawName is String ? rawName : '?';
+          final tok = msg.payload['reconnectToken'];
+          if (id == _lastPlayerId && tok is String && tok.isNotEmpty) {
+            _reconnectToken = tok;
+          }
           if (id.isNotEmpty && _players.every((p) => p.id != id)) {
             _players.add(ConnectedPlayer(id: id, displayName: name));
             _playersCtrl.add(List.unmodifiable(_players));
@@ -254,10 +309,13 @@ class LanClientService implements IGameTransport {
         }
 
       case MessageType.playerLeft:
-        final id = msg.payload['playerId'] as String? ?? '';
-        _players.removeWhere((p) => p.id == id);
-        _playersCtrl.add(List.unmodifiable(_players));
-        _logCtrl.add('PLAYER_LEFT: $id');
+        final rawId = msg.payload['playerId'];
+        final id = rawId is String ? rawId : '';
+        if (id.isNotEmpty) {
+          _players.removeWhere((p) => p.id == id);
+          _playersCtrl.add(List.unmodifiable(_players));
+          _logCtrl.add('PLAYER_LEFT: $id');
+        }
 
       case MessageType.gameOver:
         _logCtrl.add('GAME_OVER');
@@ -272,6 +330,9 @@ class LanClientService implements IGameTransport {
   @override
   Future<void> dispose() async {
     _disposed = true;
+    _reconnectToken = null;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _pingTimer?.cancel();
     _pingTimer = null;
     await _socketSub?.cancel();

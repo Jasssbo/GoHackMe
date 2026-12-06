@@ -23,15 +23,31 @@ FINAL="$OUT_DIR/GoHackMe-x86_64.AppImage"
 
 # ── Parse args ────────────────────────────────────────────────────────────────
 SKIP_BUILD=0
+FLUTTER_BUILD_ARGS=()
+HAS_WIRED_DEFINE=0
 for arg in "$@"; do
-  [[ "$arg" == "--skip-build" ]] && SKIP_BUILD=1
+  if [[ "$arg" == "--skip-build" ]]; then
+    SKIP_BUILD=1
+  else
+    [[ "$arg" == --dart-define=WIRED_SERVER_URL=* ]] && HAS_WIRED_DEFINE=1
+    FLUTTER_BUILD_ARGS+=("$arg")
+  fi
 done
+
+if [[ "$HAS_WIRED_DEFINE" -eq 0 && -n "${WIRED_SERVER_URL:-}" ]]; then
+  FLUTTER_BUILD_ARGS+=("--dart-define=WIRED_SERVER_URL=${WIRED_SERVER_URL}")
+  HAS_WIRED_DEFINE=1
+fi
 
 # ── Step 1: Flutter build ─────────────────────────────────────────────────────
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
+  if [[ "$HAS_WIRED_DEFINE" -eq 0 ]]; then
+    echo "WARN: WIRED_SERVER_URL is not set — 'The Wired' online mode will be unconfigured."
+    echo "      Pass WIRED_SERVER_URL=https://... or --dart-define=WIRED_SERVER_URL=https://..."
+  fi
   echo "[1/4] Building Flutter Linux release..."
   cd "$REPO_ROOT/app"
-  flutter build linux --release
+  flutter build linux --release "${FLUTTER_BUILD_ARGS[@]}"
 else
   echo "[1/4] Skipping Flutter build (--skip-build)"
 fi

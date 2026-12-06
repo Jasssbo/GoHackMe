@@ -13,12 +13,14 @@
 | WS message burst | `ws_handler.dart` (`_kRateLimitPerSecond`) | `20` msg/s | `RATE_LIMITED` + close |
 | WS chat flood & UGC filter | `ws_handler.dart` / `chat_filter.dart` | `100` msgs / 5 min + term mask | `CHAT_RATE_LIMITED` / `***` |
 | Keep-alive liveness | `ws_handler.dart` (`_kPingInterval` / `_kMaxMissedPongs`) | 30 s × 2 missed pongs | Force close + cleanup |
-| HTTP per-IP rate limit | `http_middleware.dart` (`kDefaultHttpRateLimit`) | `120` req / 1 min (ephemeral IP hash) | HTTP `429` + `Retry-After: 60` |
+| HTTP per-IP rate limit | `http_middleware.dart` (`kDefaultHttpRateLimit` / `kMaxTrackedIps`) | `120` req / 1 min, max `4096` IP buckets | HTTP `429` + `Retry-After: 60` |
+| Proxy IP extraction | `geo_service.dart` (`extractIp`) | Direct-peer gate + right-to-left `TRUSTED_PROXY_HOPS` (`0` default; auto on `RENDER=true`) | Defeats XFF / CF header spoofing |
 | `/stats` auth | `http_middleware.dart` (`buildStatsHandler`) | Optional `STATS_TOKEN` env var | HTTP `401` on mismatch |
 | Player ID format | `ws_handler.dart` (`_kUuidPattern`) | Strict UUID v4 regex | `INVALID_PLAYER_ID_FORMAT` |
 | Room ID format | `ws_handler.dart` (`_kRoomIdPattern`) | `^[A-Za-z0-9\-]{4,64}$` | `INVALID_ROOM_ID_FORMAT` |
 | Single room per socket | `ws_handler.dart` | 1 `joinRoom` per WS | `ALREADY_CONNECTED` |
 | Host-only `restoreGame` | `game_room.dart` (`restoreFromSave`) | Host identity + state bounds | `NOT_HOST` / `INVALID_RESTORE_STATE` |
 | Identity binding | `ws_handler.dart` | Always uses `connectedPlayerId` | Prevents spoofing |
+| Mid-game reconnect auth | `game_room.dart` (`_reconnectTokens`) | Per-player `Random.secure()` token | `INVALID_RECONNECT_TOKEN` |
 | Zero raw IP logging | `ws_handler.dart` / `http_middleware.dart` | Per-boot `Random.secure()` HMAC-SHA256 | Never logs/stores plaintext IPs |
 | Container privilege | `Dockerfile` (`USER gohackme`) | Non-root UID `10001` | Drops UID 0 in runtime image |

@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_engine/go_engine.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../../core/lifecycle/app_lifecycle_provider.dart';
 import '../../../services/i_game_transport.dart';
 import '../../../services/lan_discovery_service.dart';
 import '../../../services/lan_host_service.dart';
@@ -94,14 +96,32 @@ class LanGameNotifier extends Notifier<LanGameState> {
   LanHostService? _hostService;
 
   final List<StreamSubscription> _subs = [];
+  int _sessionId = 0;
+
+  /// Monotonic identifier for the current active LAN session.
+  int get sessionId => _sessionId;
 
   @override
   LanGameState build() {
-    ref.onDispose(() {
-      for (final s in _subs) {
-        s.cancel();
+    ref.listen<AppLifecycleState>(appLifecycleProvider, (previous, next) {
+      if (next != AppLifecycleState.resumed ||
+          _transport == null ||
+          state.role != LanRole.client) {
+        return;
       }
-      _transport?.dispose();
+      if (state.status == LanGameStatus.error &&
+          state.errorMessage == 'HOST_DISCONNECTED') {
+        state = state.copyWith(
+          status: state.gameState != null
+              ? LanGameStatus.playing
+              : LanGameStatus.waiting,
+        );
+      }
+      _transport?.onAppResumed();
+    });
+    ref.onDispose(() {
+      ++_sessionId;
+      unawaited(_detachCurrentTransport());
     });
     return const LanGameState();
   }
@@ -114,7 +134,11 @@ class LanGameNotifier extends Notifier<LanGameState> {
     required int boardSize,
     required int maxPlayers,
   }) async {
-    await _reset();
+    final mySession = ++_sessionId;
+    final prevDispose = _detachCurrentTransport();
+    state = const LanGameState();
+    await prevDispose;
+    if (_sessionId != mySession) return;
 
     final roomCode = const Uuid().v4().substring(0, 8).toUpperCase();
     final svc = LanHostService();
@@ -130,10 +154,21 @@ class LanGameNotifier extends Notifier<LanGameState> {
         maxPlayers: maxPlayers,
       );
     } catch (e) {
-      state = LanGameState(
-        status: LanGameStatus.error,
-        errorMessage: 'HOST_START_FAILED: $e',
-      );
+      if (_sessionId == mySession) {
+        _hostService = null;
+        _transport = null;
+        state = LanGameState(
+          status: LanGameStatus.error,
+          errorMessage: 'HOST_START_FAILED: $e',
+        );
+      } else {
+        unawaited(svc.dispose());
+      }
+      return;
+    }
+
+    if (_sessionId != mySession) {
+      unawaited(svc.dispose());
       return;
     }
 
@@ -146,7 +181,7 @@ class LanGameNotifier extends Notifier<LanGameState> {
       maxPlayers: maxPlayers,
     );
 
-    _subscribeToTransport();
+    _subscribeToTransport(mySession);
   }
 
   /// Host-only: manually start the game before all slots are filled.
@@ -161,7 +196,11 @@ class LanGameNotifier extends Notifier<LanGameState> {
     required String playerId,
     required String displayName,
   }) async {
-    await _reset();
+    final mySession = ++_sessionId;
+    final prevDispose = _detachCurrentTransport();
+    state = const LanGameState();
+    await prevDispose;
+    if (_sessionId != mySession) return;
 
     final svc = LanClientService();
     _transport = svc;
@@ -174,7 +213,7 @@ class LanGameNotifier extends Notifier<LanGameState> {
       maxPlayers: room.maxPlayers,
     );
 
-    _subscribeToTransport();
+    _subscribeToTransport(mySession);
 
     try {
       await svc.connect(
@@ -185,10 +224,12 @@ class LanGameNotifier extends Notifier<LanGameState> {
         roomCode: room.roomCode,
       );
     } catch (e) {
-      state = state.copyWith(
-        status: LanGameStatus.error,
-        errorMessage: 'CONNECT_FAILED: $e',
-      );
+      if (_sessionId == mySession) {
+        state = state.copyWith(
+          status: LanGameStatus.error,
+          errorMessage: 'CONNECT_FAILED: $e',
+        );
+      }
     }
   }
 
@@ -237,12 +278,20 @@ class LanGameNotifier extends Notifier<LanGameState> {
   ///
   /// Both host and client expose the same interface — no role-branching
   /// needed here (ISP + DIP payoff).
-  void _subscribeToTransport() {
+  void _subscribeToTransport(int session) {
     final t = _transport!;
-    _subs.add(t.stateStream.listen(_onGameState));
-    _subs.add(t.logStream.listen(_addLog));
-    _subs.add(t.errorStream.listen(_onError));
-    _subs.add(t.playerListStream.listen(_onPlayerList));
+    _subs.add(t.stateStream.listen((gs) {
+      if (_sessionId == session) _onGameState(gs);
+    }));
+    _subs.add(t.logStream.listen((line) {
+      if (_sessionId == session) _addLog(line);
+    }));
+    _subs.add(t.errorStream.listen((msg) {
+      if (_sessionId == session) _onError(msg);
+    }));
+    _subs.add(t.playerListStream.listen((players) {
+      if (_sessionId == session) _onPlayerList(players);
+    }));
   }
 
   // ── Stream callbacks ──────────────────────────────────────────────────────
@@ -282,19 +331,34 @@ class LanGameNotifier extends Notifier<LanGameState> {
 
   // ── Reset / dispose ───────────────────────────────────────────────────────
 
-  Future<void> _reset() async {
-    for (final s in _subs) {
-      await s.cancel();
-    }
+  Future<void> _detachCurrentTransport() {
+    final prevSubs = List<StreamSubscription<dynamic>>.from(_subs);
     _subs.clear();
-    await _transport?.dispose();
+    final prevTransport = _transport;
     _transport = null;
     _hostService = null;
-    state = const LanGameState(); // clears logLines along with everything else
+    for (final s in prevSubs) {
+      unawaited(s.cancel().catchError((Object _) {}));
+    }
+    if (prevTransport != null) {
+      return prevTransport.dispose();
+    }
+    return Future<void>.value();
   }
 
-  /// Disconnect and clear all state (including logs). Call before navigating away.
-  Future<void> leave() => _reset();
+  /// Disconnect and clear all state (including logs) synchronously.
+  ///
+  /// If [onlyIfSessionId] is supplied, ignores stale teardown calls once a
+  /// newer LAN session has already started.
+  Future<void> leave({int? onlyIfSessionId}) {
+    if (onlyIfSessionId != null && onlyIfSessionId != _sessionId) {
+      return Future<void>.value();
+    }
+    ++_sessionId;
+    final disposeFuture = _detachCurrentTransport();
+    state = const LanGameState(); // clears logLines along with everything else
+    return disposeFuture;
+  }
 }
 
 final lanGameProvider =

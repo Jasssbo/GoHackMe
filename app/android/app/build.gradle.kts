@@ -9,8 +9,9 @@ plugins {
 
 // ── Release signing ───────────────────────────────────────────────────────
 // Read signing credentials from key.properties (never commit that file).
-// If key.properties is absent the build falls back to debug keys so local
-// development still works without the keystore.
+// If key.properties is absent, release builds FAIL (a debug-signed release
+// cannot be upgraded in place and is rejected by Play Console). For CI smoke
+// builds only, opt in explicitly with: -PallowDebugSigning=true
 val keystorePropertiesFile = rootProject.file("key.properties")
 val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
@@ -52,10 +53,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                keystorePropertiesFile.exists() -> signingConfigs.getByName("release")
+                project.hasProperty("allowDebugSigning") -> signingConfigs.getByName("debug")
+                else -> null
             }
             // R8 full-mode: shrinks, obfuscates, and optimises the code.
             isMinifyEnabled = true
@@ -70,4 +71,24 @@ android {
 
 flutter {
     source = "../.."
+}
+
+// Fail fast with a clear message instead of silently producing an unsigned or
+// debug-signed release artifact.
+gradle.taskGraph.whenReady {
+    val releaseRequested = allTasks.any {
+        it.project == project &&
+            (it.name == "assembleRelease" || it.name == "bundleRelease" ||
+                it.name == "packageRelease" || it.name == "signReleaseBundle")
+    }
+    if (releaseRequested &&
+        !keystorePropertiesFile.exists() &&
+        !project.hasProperty("allowDebugSigning")
+    ) {
+        throw GradleException(
+            "Release signing required: app/android/key.properties not found. " +
+                "Create it (see release checklist) or, for CI smoke builds only, " +
+                "pass -PallowDebugSigning=true."
+        )
+    }
 }

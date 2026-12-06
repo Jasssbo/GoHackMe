@@ -1,10 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_engine/go_engine.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../../core/router/app_router.dart';
 import '../../../core/theme/cyberpunk_colors.dart';
 import '../../../services/audio_service.dart';
 import '../providers/local_game_provider.dart';
@@ -43,6 +44,7 @@ class HardcoreScreen extends ConsumerStatefulWidget {
 
 class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
   // ── Terminal state ────────────────────────────────────────────────────────
+  static const _kMaxLines = 300;
   final List<_TermLine> _lines = [];
   final ScrollController _scrollCtrl = ScrollController();
   final TextEditingController _inputCtrl = TextEditingController();
@@ -102,6 +104,7 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
       '> NO GUI. NO MERCY.',
       '',
     ]);
+    if (!mounted) return;
 
     // Start the game engine.
     ref.read(localGameProvider.notifier).startGame(
@@ -113,6 +116,7 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
     // Subscribe to typed events AFTER starting the game.
     _eventSub = ref.read(localGameProvider.notifier).events.listen(_onEvent);
 
+    if (!mounted) return;
     await _typeLines([
       '> SESSION OPEN.',
       '> Type [help] for commands.',
@@ -205,7 +209,7 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
         _appendLine('  Jacking out.', kind: _LineKind.system);
         setState(() => _inputEnabled = false);
         Future<void>.delayed(const Duration(milliseconds: 600), () {
-          if (mounted) Navigator.of(context).pop();
+          if (mounted) _exitToLobby();
         });
 
       case 'status' || 's':
@@ -386,8 +390,22 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
       for (final l in split) {
         _lines.add(_TermLine(text: l, kind: kind));
       }
+      if (_lines.length > _kMaxLines) {
+        _lines.removeRange(0, _lines.length - _kMaxLines);
+      }
     });
     _scrollToBottom();
+  }
+
+  /// Safe exit: pops when possible, otherwise navigates to the lobby
+  /// (the screen may have been reached via context.go()).
+  void _exitToLobby() {
+    if (!mounted) return;
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go(Routes.lobby);
+    }
   }
 
   void _scrollToBottom() {
@@ -422,7 +440,8 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
     final notifier = ref.read(localGameProvider.notifier);
     final isMyTurn = gameState != null &&
         gameState.currentPlayerId == notifier.humanId &&
-        gameState.phase == GamePhase.attack;
+        (gameState.phase == GamePhase.attack ||
+            gameState.phase == GamePhase.hijackedVictimPlacement);
     final isOver = gameState != null && GameEngine.isGameOver(gameState);
     final canInput = _inputEnabled && (isMyTurn || isOver);
 
@@ -439,7 +458,7 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
           child: Column(
             children: [
               // ── Header ──────────────────────────────────────────────────
-              _HardcoreHeader(onClose: () => Navigator.of(context).pop()),
+              _HardcoreHeader(onClose: _exitToLobby),
               // ── Output ──────────────────────────────────────────────────
               Expanded(
                 child: ListView.builder(
@@ -605,42 +624,32 @@ class _InputRow extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: KeyboardListener(
-              focusNode: FocusNode(),
-              onKeyEvent: (event) {
-                if (enabled &&
-                    event is KeyDownEvent &&
-                    event.logicalKey == LogicalKeyboardKey.enter) {
-                  onSubmit();
-                }
-              },
-              child: TextField(
-                controller: controller,
-                focusNode: focusNode,
-                enabled: true,
-                autofocus: true,
-                style: TextStyle(
-                  color: CyberpunkColors.cyan.withValues(alpha: 0.90),
-                  fontSize: 12,
-                  fontFamily: 'monospace',
-                  letterSpacing: 0.4,
-                ),
-                decoration: InputDecoration(
-                  border: InputBorder.none,
-                  isDense: true,
-                  contentPadding: EdgeInsets.zero,
-                  hintText: enabled ? 'enter command...' : 'waiting for opponent...',
-                  hintStyle: TextStyle(
-                    color: CyberpunkColors.magenta.withValues(alpha: 0.20),
-                    fontSize: 11,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-                onSubmitted: (_) => enabled ? onSubmit() : null,
-                cursorColor: CyberpunkColors.magenta,
-                cursorWidth: 7,
-                cursorHeight: 13,
+            child: TextField(
+              controller: controller,
+              focusNode: focusNode,
+              enabled: true,
+              autofocus: true,
+              style: TextStyle(
+                color: CyberpunkColors.cyan.withValues(alpha: 0.90),
+                fontSize: 12,
+                fontFamily: 'monospace',
+                letterSpacing: 0.4,
               ),
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                isDense: true,
+                contentPadding: EdgeInsets.zero,
+                hintText: enabled ? 'enter command...' : 'waiting for opponent...',
+                hintStyle: TextStyle(
+                  color: CyberpunkColors.magenta.withValues(alpha: 0.20),
+                  fontSize: 11,
+                  fontFamily: 'monospace',
+                ),
+              ),
+              onSubmitted: (_) => enabled ? onSubmit() : null,
+              cursorColor: CyberpunkColors.magenta,
+              cursorWidth: 7,
+              cursorHeight: 13,
             ),
           ),
           const SizedBox(width: 8),

@@ -81,6 +81,8 @@ Handler buildWsHandler(
   int maxConnections = _kMaxConnections,
   int maxConnectionsPerIp = _kMaxConnectionsPerIp,
   int maxRoomsPerIp = _kMaxRoomsPerIp,
+  int? trustedProxyHops,
+  bool? trustCloudflareHeaders,
 }) {
   var activeConnections = 0;
   final connectionsPerIp = <String, int>{};
@@ -93,6 +95,8 @@ Handler buildWsHandler(
     final rawIp = extractIp(
       request.headers,
       request.context['shelf.io.connection_info'] as HttpConnectionInfo?,
+      trustedProxyHops: trustedProxyHops,
+      trustCloudflareHeaders: trustCloudflareHeaders,
     );
     final ipKey = _ephemeralIpKey(ipHashKey, rawIp);
     final shortTag = ipKey.substring(0, 8);
@@ -178,6 +182,7 @@ Handler buildWsHandler(
 
     channel.stream.listen(
       (raw) {
+       try {
         if (raw is! String) return;
 
         // ── Size guard ─────────────────────────────────────────────────────
@@ -240,12 +245,12 @@ Handler buildWsHandler(
           final playerId = message.playerId;
           final roomId = message.roomId;
           final displayName =
-              message.payload['displayName'] as String? ?? 'Unknown';
+              readField<String>(message.payload, 'displayName') ?? 'Unknown';
           // Clamp numeric fields to safe ranges to prevent oversized allocations.
           final boardSize =
-              ((message.payload['boardSize'] as int?) ?? 19).clamp(9, 19);
+              ((readField<int>(message.payload, 'boardSize')) ?? 19).clamp(9, 19);
           final maxPlayers =
-              ((message.payload['maxPlayers'] as int?) ?? 2).clamp(2, 4);
+              ((readField<int>(message.payload, 'maxPlayers')) ?? 2).clamp(2, 4);
 
           if (playerId == null || roomId == null) {
             channel.sink.add(
@@ -296,9 +301,12 @@ Handler buildWsHandler(
           // Only the room creator (host = first joiner) may configure maxPlayers.
           // Subsequent players cannot override the host's room settings.
           if (!room.isStarted && room.playerCount == 0) room.maxPlayers = maxPlayers;
+          final reconnectToken =
+              readField<String>(message.payload, 'reconnectToken');
           final error = room.addPlayer(
             Player(id: playerId, displayName: sanitisedName),
             channel,
+            reconnectToken: reconnectToken,
           );
 
           if (error != null) {
@@ -319,9 +327,9 @@ Handler buildWsHandler(
           // If this player is the first to join (becomes the host), extract their
           // client-reported location to show a globe pin (no third-party IP pings).
           if (room.playerCount == 1) {
-            final lat = (message.payload['lat'] as num?)?.toDouble();
-            final lon = (message.payload['lon'] as num?)?.toDouble();
-            final country = message.payload['country'] as String?;
+            final lat = readField<num>(message.payload, 'lat')?.toDouble();
+            final lon = readField<num>(message.payload, 'lon')?.toDouble();
+            final country = readField<String>(message.payload, 'country');
             if (lat != null && lon != null && country != null && country.isNotEmpty) {
               // Clamp lat and lon to valid geographic boundaries to ensure stability
               final clampedLat = lat.clamp(-90.0, 90.0);
@@ -382,7 +390,7 @@ Handler buildWsHandler(
         if (message.type == MessageType.restoreGame) {
           // Only the room creator may seed a restore.
           final stateJson = message.payload['state'];
-          final hostSlotIndex = message.payload['hostSlotIndex'] as int?;
+          final hostSlotIndex = readField<int>(message.payload, 'hostSlotIndex');
           if (stateJson is! Map<String, dynamic> || hostSlotIndex == null) {
             channel.sink.add(
               GameMessage.error(reason: 'INVALID_RESTORE_PAYLOAD').toJsonString(),
@@ -414,7 +422,7 @@ Handler buildWsHandler(
 
         // ── Claim slot (restore rooms only) ────────────────────────────────
         if (message.type == MessageType.claimSlot) {
-          final slotIndex = message.payload['slotIndex'] as int?;
+          final slotIndex = readField<int>(message.payload, 'slotIndex');
           if (slotIndex == null) {
             channel.sink.add(
               GameMessage.error(reason: 'MISSING_SLOT_INDEX').toJsonString(),
@@ -455,7 +463,7 @@ Handler buildWsHandler(
           }
           chatTimestamps.add(chatNow);
 
-          final rawText = message.payload['text'] as String? ?? '';
+          final rawText = readField<String>(message.payload, 'text') ?? '';
           // Strip control characters, apply UGC filter, and enforce 200-char cap.
           final cleanText = filterChatText(
             rawText.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), '').trim(),
@@ -471,6 +479,16 @@ Handler buildWsHandler(
         }
 
         room.handleAction(message, verifiedPlayerId: connectedPlayerId!);
+       } catch (e, st) {
+        // Never let a malformed payload escape into the zone's uncaught-error
+        // handler (would kill the whole server process).
+        _log('ws', 'handler error from ${connectedPlayerId ?? "unknown"}: $e\n$st');
+        try {
+          channel.sink.add(
+            GameMessage.error(reason: 'INVALID_PAYLOAD').toJsonString(),
+          );
+        } catch (_) {}
+       }
       },
       onDone: cleanup,
       onError: (_) => cleanup(),
@@ -478,4 +496,11 @@ Handler buildWsHandler(
     );
     })(request); // invoke the webSocketHandler with the current request
   }; // close (Request request) lambda
+}
+
+/// Type-safe reader for untrusted JSON payload maps: returns null when the
+/// key is missing or has an unexpected type instead of throwing.
+T? readField<T>(Map<String, dynamic> m, String k) {
+  final v = m[k];
+  return v is T ? v : null;
 }

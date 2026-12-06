@@ -90,6 +90,43 @@ class GameEngine {
     return _applyPlacement(state, playerId, playerIndex, pos, color);
   }
 
+  /// Resolves a stalled [GamePhase.hijackedVictimPlacement] (hijacker AFK or
+  /// offline): places the hijacked stone on the first legal board coordinate;
+  /// if no legal move exists, cancels the hijack and advances from the victim.
+  static ActionResult autoResolveHijackedPlacement(GameState state) {
+    if (state.phase != GamePhase.hijackedVictimPlacement) {
+      return const ActionFailure('NOT_IN_HIJACK_PHASE');
+    }
+    final hijacker = state.currentPlayerId;
+    final size = state.board.size;
+    for (var x = 0; x < size; x++) {
+      for (var y = 0; y < size; y++) {
+        final pos = Position(x, y);
+        if (state.board.at(pos) != null) continue;
+        final r = placeStone(state, hijacker, pos);
+        if (r is ActionSuccess) return r;
+      }
+    }
+    // No legal placement: drop the backdoor and advance from the victim.
+    String? victimId;
+    for (final e in state.backdoorBy.entries) {
+      if (e.value == hijacker) {
+        victimId = e.key;
+        break;
+      }
+    }
+    if (victimId == null) return const ActionFailure('NO_HIJACK_EFFECT_FOUND');
+    final victimIdx = state.players.indexWhere((p) => p.id == victimId);
+    if (victimIdx < 0) return const ActionFailure('NO_HIJACK_EFFECT_FOUND');
+    final reset = state.copyWith(
+      currentPlayerIndex: victimIdx,
+      phase: GamePhase.attack,
+      backdoorBy: Map<String, String?>.from(state.backdoorBy)
+        ..[victimId] = null,
+    );
+    return endAttackPhase(reset, victimId);
+  }
+
   /// Hijacked turn: [playerId] (the hijacker) places a stone using the
   /// victim's colour.  The hijacker already placed their own stone during
   /// their normal attack phase; this is the second stone they control.

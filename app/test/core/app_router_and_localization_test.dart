@@ -1,8 +1,12 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_engine/go_engine.dart';
+import 'package:go_router/go_router.dart';
 import 'package:gohackme/core/localization/app_localizations.dart';
 import 'package:gohackme/core/performance/performance_provider.dart';
 import 'package:gohackme/core/router/app_router.dart';
+import 'package:gohackme/features/lobby/screens/resume_game_screen.dart';
+import 'package:gohackme/services/saved_game_service.dart';
 
 void main() {
   group('parseBotDifficulty', () {
@@ -66,6 +70,70 @@ void main() {
       expect(PerformanceMode.fromCode('powersave'), PerformanceMode.powerSave);
       expect(PerformanceMode.fromCode('high'), PerformanceMode.high);
       expect(PerformanceMode.fromCode('other'), PerformanceMode.high);
+    });
+  });
+
+  group('Routes.resumeGame redirect guard', () {
+    SavedGame makeSave() => SavedGame(
+          saveId: 'save-1',
+          label: 'Test',
+          savedAt: DateTime.utc(2026, 7, 1),
+          boardSize: 9,
+          playerCount: 2,
+          saverPlayerIndex: 0,
+          state: GameState.newGame(
+            players: const [
+              Player(id: 'p1', displayName: 'Alice'),
+              Player(id: 'p2', displayName: 'Bob'),
+            ],
+            boardSize: 9,
+          ),
+        );
+
+    test('redirects null or malformed state.extra back to lobby', () {
+      expect(resumeGameRedirect(null), Routes.lobby);
+      expect(resumeGameRedirect('invalid'), Routes.lobby);
+      expect(resumeGameRedirect(<String, dynamic>{}), Routes.lobby);
+      expect(
+        resumeGameRedirect({'save': makeSave(), 'mode': 'lan'}),
+        Routes.lobby,
+      );
+      expect(
+        resumeGameRedirect({'save': 'not-a-save', 'mode': ResumeGameMode.lan}),
+        Routes.lobby,
+      );
+    });
+
+    test('allows valid SavedGame and ResumeGameMode extras', () {
+      expect(
+        resumeGameRedirect({'save': makeSave(), 'mode': ResumeGameMode.wired}),
+        isNull,
+      );
+    });
+
+    testWidgets('GoRouter redirects /resume without extra to /lobby cleanly',
+        (tester) async {
+      final router = GoRouter(
+        initialLocation: Routes.resumeGame,
+        routes: [
+          GoRoute(
+            path: Routes.lobby,
+            builder: (_, __) => const Scaffold(body: Text('LOBBY_OK')),
+          ),
+          GoRoute(
+            path: Routes.resumeGame,
+            redirect: (_, state) => resumeGameRedirect(state.extra),
+            builder: (_, __) => const Scaffold(body: Text('RESUME_SCREEN')),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+      await tester.pumpAndSettle();
+
+      expect(find.text('LOBBY_OK'), findsOneWidget);
+      expect(find.text('RESUME_SCREEN'), findsNothing);
     });
   });
 }

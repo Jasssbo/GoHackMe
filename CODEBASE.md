@@ -211,12 +211,18 @@ IP extraction (`extractIp` in `geo_service.dart`) is immediately hashed in RAM
 using a per-boot `Random.secure()` HMAC-SHA256 key strictly for HTTP rate
 limiting and per-IP WebSocket/room caps — raw IP addresses are never logged to
 stdout or persisted to disk. Optional bearer-token auth for `GET /stats` is
-enabled via the `STATS_TOKEN` environment variable. The production Docker image
+enabled via the `STATS_TOKEN` environment variable. Proxy IP headers are zero-trust by default and resolved via peer-gated, right-to-left hop counting (`TRUSTED_PROXY_HOPS`, `TRUST_CF_HEADER`, or auto-detected via Render's `RENDER=true` / `render.yaml`). The production Docker image
 runs the AOT binary as an unprivileged non-root user (`gohackme`, UID `10001`).
 
 **Host-only force-start:** `GameRoom.forceStart({required String requesterId})`
 checks that the caller is the room's host (the first player to join). Any guest
 sending `startGame` receives `NOT_HOST`.
+
+**Mid-game reconnect authentication:** On initial `joinRoom`, `GameRoom` (and
+`LanHostService`) generates a per-player secret `reconnectToken` via `Random.secure()`
+and sends it privately to that socket only. Mid-game reconnects must supply the
+matching `reconnectToken`, preventing slot hijacking via publicly broadcast UUIDs
+(`INVALID_RECONNECT_TOKEN`).
 
 **Room cap:** `getOrCreate()` returns `null` when the active room limit is reached.
 `ws_handler` detects the `null` return and sends `SERVER_FULL`, then closes the

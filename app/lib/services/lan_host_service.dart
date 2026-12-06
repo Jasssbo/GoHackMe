@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:go_engine/go_engine.dart';
 
@@ -64,6 +65,13 @@ class LanHostService implements IGameTransport {
   late int _maxPlayers;
   final List<ConnectedPlayer> _pending = []; // players waiting for game start
 
+  // ── Restore-from-save (Resume → LAN) ──────────────────────────────────────
+  /// Non-null once the host has seeded this room with a validated save.
+  GameState? _savedState;
+
+  /// playerId → slot index in [_savedState].
+  final Map<String, int> _claimedSlots = {};
+
   /// Player IDs that disconnected after the game started.
   /// They may reconnect; their subnets are zeroed-out on disconnect.
   final Set<String> _disconnectedPlayers = {};
@@ -71,6 +79,16 @@ class LanHostService implements IGameTransport {
   /// Timers that expire the reconnect window (30 s) for each disconnected
   /// player.  When the timer fires the player is permanently marked offline.
   final _reconnectTimers = <String, Timer>{};
+
+  /// Per-player secret tokens issued on initial join and verified on mid-game
+  /// reconnects to prevent slot hijacking via publicly broadcast UUIDs.
+  final Map<String, String> _reconnectTokens = {};
+  static final _rng = Random.secure();
+
+  static String _generateReconnectToken() => List<int>.generate(
+        16,
+        (_) => _rng.nextInt(256),
+      ).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
   // ── Streams ───────────────────────────────────────────────────────────────
   final _stateCtrl = StreamController<GameState>.broadcast();
@@ -148,6 +166,9 @@ class LanHostService implements IGameTransport {
   // ── Incoming client connection ────────────────────────────────────────────
 
   void _onClientSocket(Socket socket) {
+    try {
+      socket.setOption(SocketOption.tcpNoDelay, true);
+    } catch (_) {}
     _log('CLIENT_CONNECTED: ${socket.remoteAddress.address}');
     final conn = _ClientConn(socket);
 
@@ -171,6 +192,17 @@ class LanHostService implements IGameTransport {
   }
 
   void _handleLine(_ClientConn conn, String line) {
+    // Malformed payload types from an untrusted peer must never crash the host.
+    try {
+      _handleLineUnsafe(conn, line);
+    } catch (_) {
+      try {
+        _sendTo(conn, GameMessage.error(reason: 'INVALID_PAYLOAD'));
+      } catch (_) {}
+    }
+  }
+
+  void _handleLineUnsafe(_ClientConn conn, String line) {
     GameMessage msg;
     try {
       msg = GameMessage.fromJsonString(line);
@@ -224,9 +256,95 @@ class LanHostService implements IGameTransport {
       case MessageType.endAttackPhase:
         if (!_isCurrentPlayer(pid)) return;
         _applyResult(GameEngine.endAttackPhase(_state!, pid));
+      case MessageType.restoreGame:
+        final err = _handleRestoreGame(pid, msg);
+        if (err != null) _sendTo(conn, GameMessage.error(reason: err));
+      case MessageType.claimSlot:
+        final err = _handleClaimSlot(pid, msg);
+        if (err != null) _sendTo(conn, GameMessage.error(reason: err));
       default:
         break;
     }
+  }
+
+  // ── Restore-from-save ─────────────────────────────────────────────────────
+
+  /// Seeds the lobby with a saved [GameState]. Host only, pre-game only.
+  /// Returns an error code on failure, null on success.
+  String? _handleRestoreGame(String pid, GameMessage msg) {
+    if (pid != _hostPlayerId) return 'NOT_HOST';
+    if (_state != null) return 'GAME_ALREADY_STARTED';
+    if (_savedState != null) return 'RESTORE_ALREADY_SEEDED';
+    final stateJson = msg.payload['state'];
+    final hostSlot = msg.payload['hostSlotIndex'];
+    if (stateJson is! Map<String, dynamic>) return 'INVALID_RESTORE_STATE';
+    if (hostSlot is! int) return 'INVALID_HOST_SLOT';
+    final GameState saved;
+    try {
+      saved = GameState.fromJson(stateJson);
+    } catch (_) {
+      return 'INVALID_RESTORE_STATE';
+    }
+    if (!SaveRestore.isValid(saved)) return 'INVALID_RESTORE_STATE';
+    if (hostSlot < 0 || hostSlot >= saved.players.length) {
+      return 'INVALID_HOST_SLOT';
+    }
+    _savedState = saved;
+    _maxPlayers = saved.players.length;
+    _claimedSlots[pid] = hostSlot;
+    _log('RESTORE_SEEDED host=$pid slot=$hostSlot players=${saved.players.length}');
+    // The lobby may already be full (e.g. everyone joined before the seed).
+    if (_pending.length >= _maxPlayers && _countdownTimer == null) {
+      _startCountdown();
+    }
+    return null;
+  }
+
+  /// Assigns [pid] to a slot of the saved game (needed for ≥ 3 players).
+  String? _handleClaimSlot(String pid, GameMessage msg) {
+    final saved = _savedState;
+    if (saved == null) return 'NOT_A_RESTORE_ROOM';
+    if (_state != null) return 'GAME_ALREADY_STARTED';
+    final slot = msg.payload['slotIndex'];
+    if (slot is! int) return 'MISSING_SLOT_INDEX';
+    if (slot < 0 || slot >= saved.players.length) return 'INVALID_SLOT';
+    if (_claimedSlots.containsValue(slot)) return 'SLOT_ALREADY_CLAIMED';
+    if (_claimedSlots.containsKey(pid)) return 'ALREADY_CLAIMED_SLOT';
+    if (!_pending.any((p) => p.id == pid)) return 'NOT_IN_ROOM';
+    _claimedSlots[pid] = slot;
+    _log('SLOT_CLAIMED player=$pid slot=$slot');
+    _tryStartRestored();
+    return null;
+  }
+
+  /// Starts the restored game once every slot is claimed and the lobby is full.
+  void _tryStartRestored() {
+    final saved = _savedState;
+    if (saved == null || _state != null) return;
+    if (_pending.length < saved.players.length) return;
+    if (_claimedSlots.length < saved.players.length) return;
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    _state = SaveRestore.remap(saved, _claimedSlots);
+    _markGameInProgress();
+    _stateCtrl.add(_state!);
+    _broadcastStateUpdate('GAME_RESTORED');
+    _log('GAME_RESTORED players=${_state!.players.length}');
+    _resetTurnTimer();
+  }
+
+  void _markGameInProgress() {
+    _beacon.updateRoom(LanRoom(
+      roomCode: _roomCode,
+      hostAddress: InternetAddress.anyIPv4,
+      tcpPort: _server!.port,
+      hostName: _hostDisplayName,
+      boardSize: _boardSize,
+      maxPlayers: _maxPlayers,
+      currentPlayers: _pending.length,
+      lastSeen: DateTime.now(),
+      gameInProgress: true,
+    ));
   }
 
   /// UUID v4 pattern — must match the format the Flutter client generates.
@@ -245,7 +363,7 @@ class LanHostService implements IGameTransport {
           payload: {'reason': 'INVALID_PLAYER_ID_FORMAT'},
         ),
       );
-      conn.socket.destroy();
+      conn.socket.close().ignore();
       return;
     }
 
@@ -260,12 +378,26 @@ class LanHostService implements IGameTransport {
           payload: {'reason': 'DUPLICATE_PLAYER_ID'},
         ),
       );
-      conn.socket.destroy();
+      conn.socket.close().ignore();
       return;
     }
 
     // ── Reconnection: player was in the game but disconnected ──────────────
     if (_state != null && _disconnectedPlayers.contains(pid)) {
+      final suppliedToken = msg.payload['reconnectToken'];
+      final expectedToken = _reconnectTokens[pid];
+      if (expectedToken != null &&
+          (suppliedToken is! String || suppliedToken != expectedToken)) {
+        _sendTo(
+          conn,
+          const GameMessage(
+            type: MessageType.error,
+            payload: {'reason': 'INVALID_RECONNECT_TOKEN'},
+          ),
+        );
+        conn.socket.close().ignore();
+        return;
+      }
       _disconnectedPlayers.remove(pid);
       _reconnectTimers[pid]?.cancel();
       _reconnectTimers.remove(pid);
@@ -310,6 +442,8 @@ class LanHostService implements IGameTransport {
       final displayName = rawNameMid.length > 32 ? rawNameMid.substring(0, 32) : rawNameMid;
       conn.playerId = pid;
       _clients[pid] = conn;
+      final token = _generateReconnectToken();
+      _reconnectTokens[pid] = token;
       _pending.add(ConnectedPlayer(id: pid, displayName: displayName));
       _playersCtrl.add(players);
 
@@ -326,7 +460,17 @@ class LanHostService implements IGameTransport {
 
       _log('PLAYER_JOINED_MIDGAME: $displayName');
 
-      // Send the joiner the current state immediately.
+      // Send the joiner their private reconnectToken + current state.
+      _sendTo(
+        conn,
+        GameMessage(
+          type: MessageType.playerJoined,
+          payload: {
+            'player': {'id': pid, 'displayName': displayName},
+            'reconnectToken': token,
+          },
+        ),
+      );
       _sendTo(
         conn,
         GameMessage(
@@ -334,13 +478,14 @@ class LanHostService implements IGameTransport {
           payload: {'state': _state!.toJson(), 'log': 'WIRED_IN'},
         ),
       );
-      // Notify everyone else.
-      _broadcastAll(
-        GameMessage(
-          type: MessageType.playerJoined,
-          payload: {'player': {'id': pid, 'displayName': displayName}},
-        ),
+      // Notify everyone else without exposing the joiner's reconnectToken.
+      final publicJoin = GameMessage(
+        type: MessageType.playerJoined,
+        payload: {'player': {'id': pid, 'displayName': displayName}},
       );
+      for (final entry in _clients.entries) {
+        if (entry.key != pid) _sendTo(entry.value, publicJoin);
+      }
       // Broadcast updated state to all (so existing players see the new
       // player in the roster and the new subnet / player-list counts).
       _broadcastStateUpdate('>> NEW_NODE :: $displayName WIRED_IN');
@@ -373,6 +518,8 @@ class LanHostService implements IGameTransport {
     final displayName = rawName.length > 32 ? rawName.substring(0, 32) : rawName;
     conn.playerId = pid;
     _clients[pid] = conn;
+    final token = _generateReconnectToken();
+    _reconnectTokens[pid] = token;
     _pending.add(ConnectedPlayer(id: pid, displayName: displayName));
     _playersCtrl.add(players);
 
@@ -400,12 +547,25 @@ class LanHostService implements IGameTransport {
       lastSeen: DateTime.now(),
     ));
 
-    _broadcastAll(
+    // Send secret reconnectToken privately to the joiner; broadcast public
+    // playerJoined without token to everyone else.
+    _sendTo(
+      conn,
       GameMessage(
         type: MessageType.playerJoined,
-        payload: {'player': {'id': pid, 'displayName': displayName}},
+        payload: {
+          'player': {'id': pid, 'displayName': displayName},
+          'reconnectToken': token,
+        },
       ),
     );
+    final publicJoin = GameMessage(
+      type: MessageType.playerJoined,
+      payload: {'player': {'id': pid, 'displayName': displayName}},
+    );
+    for (final entry in _clients.entries) {
+      if (entry.key != pid) _sendTo(entry.value, publicJoin);
+    }
     _log('PLAYER_JOINED: $displayName');
 
     if (_pending.length >= _maxPlayers) _startCountdown();
@@ -418,8 +578,28 @@ class LanHostService implements IGameTransport {
     _clients.remove(pid);
 
     if (_state == null) {
-      // Pre-game: simply remove from the lobby.
+      // Pre-game: simply remove from the lobby and release any claimed restore slot.
       _pending.removeWhere((p) => p.id == pid);
+      _claimedSlots.remove(pid);
+      _reconnectTokens.remove(pid);
+      if (_pending.length < _maxPlayers && _countdownTimer != null) {
+        _countdownTimer!.cancel();
+        _countdownTimer = null;
+        _log('LAUNCH_ABORTED: player left lobby');
+      }
+      if (_server != null) {
+        _beacon.updateRoom(LanRoom(
+          roomCode: _roomCode,
+          hostAddress: InternetAddress.anyIPv4,
+          tcpPort: _server!.port,
+          hostName: _hostDisplayName,
+          boardSize: _boardSize,
+          maxPlayers: _maxPlayers,
+          currentPlayers: _pending.length,
+          lastSeen: DateTime.now(),
+          gameInProgress: false,
+        ));
+      }
       if (!_playersCtrl.isClosed) _playersCtrl.add(players);
       _log('PLAYER_LEFT_LOBBY: $pid');
       _broadcastAll(
@@ -435,6 +615,7 @@ class LanHostService implements IGameTransport {
     _reconnectTimers[pid] = Timer(_kReconnectGrace, () {
       _disconnectedPlayers.remove(pid);
       _reconnectTimers.remove(pid);
+      _reconnectTokens.remove(pid);
       _log('RECONNECT_TIMEOUT: $pid — slot permanently closed');
     });
 
@@ -557,6 +738,18 @@ class LanHostService implements IGameTransport {
   /// ensuring the host's own moves are authoritative without latency.
   @override
   void sendAction(GameMessage msg) {
+    // Restore handshake happens before the game exists (_state == null).
+    if (msg.type == MessageType.restoreGame ||
+        msg.type == MessageType.claimSlot) {
+      final err = msg.type == MessageType.restoreGame
+          ? _handleRestoreGame(_hostPlayerId, msg)
+          : _handleClaimSlot(_hostPlayerId, msg);
+      if (err != null) {
+        _log('RESTORE_ERROR: $err');
+        if (!_errorCtrl.isClosed) _errorCtrl.add(err);
+      }
+      return;
+    }
     if (_state == null) return;
     if (!_isCurrentPlayer(_hostPlayerId)) return;
     switch (msg.type) {
@@ -588,6 +781,7 @@ class LanHostService implements IGameTransport {
   // ── Start game ────────────────────────────────────────────────────────────
   /// Called automatically when the lobby fills; counts down 3 s then starts.
   void _startCountdown() {
+    if (_countdownTimer != null) return;
     var remaining = 3;
     _log('ALL_NODES_WIRED — LAUNCHING_IN: $remaining');
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
@@ -603,19 +797,29 @@ class LanHostService implements IGameTransport {
   }
   void startGame() {
     if (_state != null) return;
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+
+    // Restore room: never start a blank match. 2-player saves auto-assign the
+    // remaining slot to the joiner; ≥3-player saves wait for claimSlot.
+    final saved = _savedState;
+    if (saved != null) {
+      if (saved.players.length == 2) {
+        for (final p in _pending) {
+          if (_claimedSlots.containsKey(p.id)) continue;
+          final free = List.generate(saved.players.length, (i) => i)
+              .firstWhere((i) => !_claimedSlots.containsValue(i),
+                  orElse: () => -1);
+          if (free >= 0) _claimedSlots[p.id] = free;
+        }
+      }
+      _tryStartRestored();
+      return;
+    }
+
     // Keep the beacon alive so disconnected players can still discover and
     // reconnect.  It will be stopped when the game ends.
-    _beacon.updateRoom(LanRoom(
-      roomCode: _roomCode,
-      hostAddress: InternetAddress.anyIPv4,
-      tcpPort: _server!.port,
-      hostName: _hostDisplayName,
-      boardSize: _boardSize,
-      maxPlayers: _maxPlayers,
-      currentPlayers: _pending.length,
-      lastSeen: DateTime.now(),
-      gameInProgress: true,
-    ));
+    _markGameInProgress();
 
     final ps = _pending
         .map((p) => Player(id: p.id, displayName: p.displayName))
@@ -641,16 +845,13 @@ class LanHostService implements IGameTransport {
       if (_state == null) return;
       if (_state!.currentPlayerId != playerId) return;
       _log('TURN_TIMEOUT: auto-acting for player=$playerId phase=${_state!.phase.name}');
-      if (_state!.phase == GamePhase.hijackedVictimPlacement) {
-        // pass() is invalid in this phase; restart the timer so the game does
-        // not stall while waiting for the hijacker to place a stone.
-        _log('cannot auto-resolve phase=hijackedVictimPlacement; restarting timer');
-        _resetTurnTimer();
-        return;
-      }
       final ActionResult result;
       if (_state!.phase == GamePhase.attack) {
         result = GameEngine.endAttackPhase(_state!, playerId);
+      } else if (_state!.phase == GamePhase.hijackedVictimPlacement) {
+        // pass() is invalid here; auto-place the hijacked stone (or cancel the
+        // hijack) so the game cannot stall on an AFK hijacker.
+        result = GameEngine.autoResolveHijackedPlacement(_state!);
       } else {
         result = GameEngine.pass(_state!, playerId);
       }
@@ -668,6 +869,8 @@ class LanHostService implements IGameTransport {
         _autoSkipDisconnected();
         if (_checkLastEntityStanding()) return;
         _resetTurnTimer();
+      } else {
+        _resetTurnTimer(); // keep the clock running
       }
     });
   }
@@ -729,8 +932,10 @@ class LanHostService implements IGameTransport {
     final line = '${msg.toJsonString()}\n';
     for (final conn in _clients.values) {
       try {
+        // Never call unawaited `socket.flush()`: IOSink.flush() binds the sink
+        // asynchronously and causes subsequent synchronous writes on the same
+        // tick to throw StateError("StreamSink is bound to a stream").
         conn.socket.write(line);
-        conn.socket.flush();
       } catch (_) {}
     }
   }
@@ -738,7 +943,6 @@ class LanHostService implements IGameTransport {
   void _sendTo(_ClientConn conn, GameMessage msg) {
     try {
       conn.socket.write('${msg.toJsonString()}\n');
-      conn.socket.flush();
     } catch (_) {}
   }
 
@@ -766,6 +970,9 @@ class LanHostService implements IGameTransport {
   // ── Dispose ───────────────────────────────────────────────────────────────
 
   @override
+  void onAppResumed() {}
+
+  @override
   Future<void> dispose() async {
     _disposed = true;
     _pingTimer?.cancel();
@@ -783,6 +990,8 @@ class LanHostService implements IGameTransport {
       } catch (_) {}
     }
     _clients.clear();
+    _claimedSlots.clear();
+    _reconnectTokens.clear();
     await _server?.close();
     _server = null;
     if (!_stateCtrl.isClosed) await _stateCtrl.close();
