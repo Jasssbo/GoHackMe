@@ -10,9 +10,15 @@
 - [ ] Android `app/android/app/build.gradle.kts`: `applicationId = "io.github.jasssbo.gohackme"`, `targetSdk = 35`, `minSdk` ≥ API 21 (`flutter.minSdkVersion`), R8 `isMinifyEnabled = true`, `isShrinkResources = true`.
 - [ ] `GoogleFonts.config.allowRuntimeFetching = false` is set in `app/lib/main.dart` so fonts never fall back to Google CDN.
 - [ ] iOS `PRODUCT_BUNDLE_IDENTIFIER` matches `io.github.jasssbo.gohackme` and App Store icon is 1024×1024 PNG with no alpha channel.
-- [ ] Android signing: `app/android/key.properties` exists locally ONLY (verify `git status` does not list it). Release builds now FAIL without it; CI smoke builds may pass `-PallowDebugSigning=true` (debug-signed, never ship).
+- [ ] Android signing: `app/android/key.properties` exists locally ONLY (verify `git status` does not list it). Release builds now FAIL without it; CI/GitHub smoke builds may pass `-PallowDebugSigning=true` or `ORG_GRADLE_PROJECT_allowDebugSigning=true` (debug-signed, cannot upgrade in-place later).
 
 ## Release Build Commands
+
+### Build All Releases (Android APK/AAB + Linux AppImage/.deb)
+```bash
+WIRED_SERVER_URL=https://YOUR-SERVER.onrender.com ./scripts/build_all.sh
+# Outputs in build/: GoHackMe-v<ver>-android.apk, -android.aab, GoHackMe-x86_64.AppImage, -amd64.deb, SHA256SUMS.txt
+```
 
 ### Android (Play Store AAB & Universal APK)
 ```bash

@@ -190,7 +190,7 @@ packages:
       path: "../packages/go_engine"
       relative: true
     source: path
-    version: "0.5.2"
+    version: "0.5.3"
   go_router:
     dependency: "direct main"
     description:

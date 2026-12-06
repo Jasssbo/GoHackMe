@@ -11,7 +11,8 @@ plugins {
 // Read signing credentials from key.properties (never commit that file).
 // If key.properties is absent, release builds FAIL (a debug-signed release
 // cannot be upgraded in place and is rejected by Play Console). For CI smoke
-// builds only, opt in explicitly with: -PallowDebugSigning=true
+// builds only, opt in explicitly with: -PallowDebugSigning=true (or env
+// ORG_GRADLE_PROJECT_allowDebugSigning=true when invoking via flutter build)
 val keystorePropertiesFile = rootProject.file("key.properties")
 val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {

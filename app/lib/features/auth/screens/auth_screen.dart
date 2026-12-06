@@ -604,7 +604,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
                 children: [
                   _SystemLabel('PROTOCOL_7  ·  THE WIRED'),
                   const Spacer(),
-                  _SystemLabel('v0.5.2-β'),
+                  _SystemLabel('v0.5.3-β'),
                 ],
               ),
             ],
