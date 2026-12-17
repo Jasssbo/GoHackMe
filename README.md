@@ -1,4 +1,4 @@
-# GoHackMe `v0.5.3`
+# GoHackMe `v0.6.0`
 
 A cyberpunk/hacking-themed multiplayer Go variant for mobile and desktop.
 Players conquer subnets and launch cyberattacks on opponents' territory — wrapped in a neon-noir aesthetic inspired by *Serial Experiments Lain* and BitBurner's IPvGO minigame.
@@ -57,6 +57,17 @@ GoHackMe strictly follows a **Zero-Data Privacy Protocol**:
 - **No Telemetry or Tracking**: No user accounts, telemetry, device metrics, or advertising identifiers (IDFA/GAID) are collected, stored, or sent.
 - **Local Device Storage**: All game saves and preferences (display name, name history, self-reported country) remain strictly on your local device; individual saves can be deleted in-app, and all local data is removed by clearing app storage in device settings or uninstalling.
 - **Transient RAM-Only Session Data & Zero Plaintext IP Logging**: In Wired multiplayer mode, room state, chat, and self-reported country pins live in server RAM only and are automatically purged when the room closes (max 2 hours). Connection IPs are hashed transiently in RAM with a per-boot cryptographic key strictly for rate limiting and DoS protection — never logged in plaintext or persisted to disk.
+
+## What's new in v0.6.0
+
+- **Territory holes:** boards now contain two 2×2 courtyards (9×9, 13×13, 19×19) that act as walls for liberties, capture and scoring. They are rendered as koi ponds (Austerity) or steam grates (Noir City). Saves and the wire format carry an optional `holes` array, so older saves still load.
+- **Psyche is time-based:** the attack lasts 25 real seconds for all opponents (server-enforced), instead of 3 turns.
+- **Two graphics presets:** `retro` (default, GLSL pixel dither) and `austerity` (1-bit stipple isometric), switchable in-game (where each preset's tweaks are saved on-device) or via NAVI `gfx preset <retro|austerity>`; `powerSave` stops all animation.
+- **New worlds & HUD:** Noir City 3D and Austerity Iso boards with ambient actors, plus an XP-Luna-style HUD and message boxes.
+- **Demo mode:** an interactive NAVI-guided sandbox teaches liberties and captures, then every hack from BACKDOOR.sh (3 SN) to PSYCHE.sh (10 SN), all resolved by the real engine. It opens automatically on your first visit to the lobby; replay it any time by typing `demo` in the NAVI terminal.
+- **Audio:** rewritten `AudioService` (safe startup sound, re-encoded boot/typing samples).
+
+Full release notes, including behaviour changes for LAN hosts and renamed reason codes, are in [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -147,7 +158,7 @@ flutter build linux --release --dart-define=WIRED_SERVER_URL=https://...
 
 # Linux AppImage (after flutter build linux)
 cd .. && ./scripts/build_appimage.sh --skip-build
-# → build/GoHackMe-x86_64.AppImage
+# → build/GoHackMe-v<version>-x86_64.AppImage
 ```
 
 ## Running tests
@@ -165,9 +176,9 @@ cd server && dart test
 
 ## Architecture & Libraries
 
-- **`packages/go_engine`** — pure Dart (**zero runtime dependencies**, zero Flutter deps). Go rules (Zobrist superko, Chinese area scoring), the 8-attack combat system, 3-tier Bot AI, and the shared `GameMessage` wire protocol.
+- **`packages/go_engine`** — pure Dart (**zero runtime dependencies**, zero Flutter deps). Go rules (Zobrist superko, Chinese area scoring, interior territory holes), the 8-attack combat system, 3-tier Bot AI, and the shared `GameMessage` wire protocol.
 - **`server`** — server-authoritative Dart HTTP + WebSocket server (`shelf`, `shelf_router`, `shelf_web_socket`, `web_socket_channel`, `crypto`, `go_engine`). Validates every move via `GameEngine`, broadcasts full `GameState` snapshots, enforces HTTP/WS rate limits, and runs in Docker.
-- **`app`** — Flutter client (`flutter_riverpod`, `go_router`, `web_socket_channel`, `http`, `crypto`, `google_fonts` with local `ShareTechMono`, `audioplayers`, `shared_preferences`, `path_provider`, `uuid`, `go_engine`).
+- **`app`** — Flutter client (`flutter_riverpod`, `go_router`, `web_socket_channel`, `http`, `crypto`, `google_fonts` with local `ShareTechMono`, `audioplayers`, `shared_preferences`, `path_provider`, `url_launcher`, `uuid`, `go_engine`).
 
 ## Security & Privacy Highlights
 
@@ -189,7 +200,23 @@ The internet-facing server (Wired mode) applies defence-in-depth:
 
 LAN mode runs on a trusted local network. Rooms are protected against UDP beacon spoofing via authenticated beacon signatures.
 
+## Credits
+
+GoHackMe bundles three fonts, unmodified, each with its licence file in `app/assets/fonts/`. In the app, type `credits` in NAVI to see this list.
+
+| Font | Author | Licence |
+|---|---|---|
+| Share Tech Mono (`ShareTechMono`) | Carrois Type Design | [SIL OFL 1.1](app/assets/fonts/OFL.txt) |
+| [WindowsXPlike A](https://fontstruct.com/fontstructions/show/2827659) (`XpSans`) | Veika And Morie | [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) |
+| [Windows XP Title Window](https://fontstruct.com/fontstructions/show/2777931) (`XpTitle`) | mariofan864 | [SIL OFL 1.1](app/assets/fonts/windows-xp-title-window/license.txt) |
+
+The fonts keep their own licences; the AGPL below covers GoHackMe's code. If you modify a font, your modified font must keep that font's licence.
+
 ## License
 
-[MIT](LICENSE)
+Copyright (C) 2024-2026 GoHackMe Contributors.
+
+GoHackMe is free software: you can redistribute it and/or modify it under the terms of the [GNU Affero General Public License](LICENSE) as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the licence for details.
+
+In practice: you can use, study, change and share GoHackMe freely. If you distribute a modified version, or run a modified Wired server that other people play on, you must offer them its source code under the same licence.
 

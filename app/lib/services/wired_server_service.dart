@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:go_engine/go_engine.dart';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -58,6 +59,8 @@ class WiredRoomInfo {
 /// Player list is tracked by listening to [MessageType.playerJoined] /
 /// [MessageType.playerLeft] server broadcasts.
 class WiredServerService implements IGameTransport {
+  /// Backoff 3, 6, 9, 9, 9 s: the last retry lands at 36 s, inside the
+  /// server's reconnect grace (RoomTurnController.defaultReconnectGrace, 45 s).
   static const _kMaxReconnectAttempts = 5;
   /// Number of cold-start wake retries before giving up with CONNECTION_FAILED.
   static const _kMaxWakeAttempts = 8;
@@ -156,9 +159,7 @@ class WiredServerService implements IGameTransport {
       if (!_errorCtrl.isClosed) _errorCtrl.add('INVALID_SERVER_URL');
       return false;
     }
-    final isLocalhost =
-        baseUri.host == 'localhost' || baseUri.host == '127.0.0.1';
-    if (baseUri.scheme == 'http' && !isLocalhost) {
+    if (!isTransportAllowed(baseUri)) {
       if (!_errorCtrl.isClosed) _errorCtrl.add('INSECURE_SERVER_URL');
       return false;
     }
@@ -294,9 +295,10 @@ class WiredServerService implements IGameTransport {
       case MessageType.playerLeft:
         final pid = msg.payload['playerId'] as String?;
         if (pid != null) {
+          final leaving = _players.where((p) => p.id == pid).firstOrNull;
           _players.removeWhere((p) => p.id == pid);
           _playersCtrl.add([..._players]);
-          _logCtrl.add('PLAYER_LEFT: $pid');
+          _logCtrl.add('PLAYER_LEFT: ${leaving?.displayName ?? pid}');
         }
 
       case MessageType.error:
@@ -354,7 +356,7 @@ class WiredServerService implements IGameTransport {
       _logCtrl
           .add('RECONNECT_ATTEMPT: $_reconnectAttempts/$_kMaxReconnectAttempts');
     }
-    _reconnectTimer = Timer(Duration(seconds: _reconnectAttempts * 3), () async {
+    _reconnectTimer = Timer(Duration(seconds: (_reconnectAttempts * 3).clamp(3, 9)), () async {
       _reconnectTimer = null;
       if (_disposed) return;
       final prevChannel = _channel;
@@ -453,13 +455,25 @@ class WiredServerService implements IGameTransport {
 
   // ── Static helpers ────────────────────────────────────────────────────────
 
+  /// True if [uri] may be used for Wired traffic: `https`, or `http` only for
+  /// local development hosts (`localhost` / `127.0.0.1`).
+  @visibleForTesting
+  static bool isTransportAllowed(Uri uri) {
+    if (uri.scheme == 'https') return true;
+    return uri.scheme == 'http' &&
+        (uri.host == 'localhost' || uri.host == '127.0.0.1');
+  }
+
   /// Fetches the list of open (not-started) rooms from the server.
   /// Used by the Wired lobby browser.
   static Future<List<WiredRoomInfo>> fetchOpenRooms() async {
     if (!AppConfig.isWiredConfigured) return const [];
     try {
+      final baseUri = Uri.tryParse(AppConfig.wiredServerUrl);
+      // Same TLS policy as the WebSocket: no cleartext lobby polling.
+      if (baseUri == null || !isTransportAllowed(baseUri)) return const [];
       final resp = await http
-          .get(Uri.parse('${AppConfig.wiredServerUrl}/rooms'))
+          .get(baseUri.replace(path: '/rooms'))
           .timeout(const Duration(seconds: 8));
       if (resp.statusCode != 200) return const [];
       final list = jsonDecode(resp.body) as List<dynamic>;

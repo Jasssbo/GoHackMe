@@ -2,35 +2,34 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:go_engine/go_engine.dart';
+import 'package:gohackme_server/gohackme_server.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:http/http.dart';
 import 'package:test/test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 void main() {
-  // Use a non-standard port to avoid conflicts with a running dev server.
-  const port = '18082';
-  // 127.0.0.1 is safer than 0.0.0.0 as a client address across all platforms.
-  const host = 'http://127.0.0.1:$port';
-  const wsUrl = 'ws://127.0.0.1:$port/ws';
-  late Process p;
+  // In-process server on an ephemeral port: same pipeline as bin/server.dart,
+  // no child `dart run` process, no fixed port that could collide.
+  late HttpServer server;
+  late RoomManager roomManager;
+  late String host;
+  late String wsUrl;
 
   setUp(() async {
-    p = await Process.start(
-      'dart',
-      ['run', 'bin/server.dart'],
-      // Inherit the full parent environment so the child dart process has
-      // access to HOME, PATH, PUB_CACHE, etc. (required in CI).
-      // Only PORT is overridden.
-      environment: {...Platform.environment, 'PORT': port},
+    roomManager = RoomManager();
+    server = await shelf_io.serve(
+      buildServerHandler(roomManager),
+      InternetAddress.loopbackIPv4,
+      0,
     );
-    // Wait for the server's startup banner, then give it a moment to bind.
-    await p.stdout.first;
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    host = 'http://127.0.0.1:${server.port}';
+    wsUrl = 'ws://127.0.0.1:${server.port}/ws';
   });
 
   tearDown(() async {
-    p.kill();
-    await p.exitCode;
+    roomManager.dispose();
+    await server.close(force: true);
   });
 
   // ── HTTP endpoints ──────────────────────────────────────────────────────

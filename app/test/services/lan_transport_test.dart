@@ -587,4 +587,63 @@ void main() {
       expect(receivedJoinFrames[1].payload['reconnectToken'], 'secret-lan-tok');
     });
   });
+
+  group('LanHostService join hardening', () {
+    test('sanitizeLanDisplayName strips control chars, caps and falls back', () {
+      expect(sanitizeLanDisplayName('Bob\n>> SYSTEM: x\x1b[31m', 'id'),
+          'Bob>> SYSTEM: x[31m');
+      expect(sanitizeLanDisplayName('\n\t\x00', 'fallback-id'), 'fallback-id');
+      expect(sanitizeLanDisplayName('A' * 50, 'id').length, 32);
+    });
+
+    test('rejects joinRoom with wrong room code', () async {
+      final host = LanHostService();
+      addTearDown(host.dispose);
+      final port = await host.startServer(
+        roomCode: 'LANROOM1',
+        hostPlayerId: hostId,
+        hostDisplayName: 'Alice',
+        boardSize: 9,
+        maxPlayers: 2,
+      );
+      final s = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      final received = StringBuffer();
+      s.listen((d) => received.write(utf8.decode(d, allowMalformed: true)),
+          onError: (_) {});
+      s.write('${GameMessage.joinRoom(
+        playerId: guestId,
+        roomId: 'WRONGONE',
+        displayName: 'Bob',
+      ).toJsonString()}\n');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(received.toString(), contains('ROOM_NOT_FOUND'));
+      expect(host.players.length, 1);
+      s.destroy();
+    });
+
+    test('drops sockets beyond the pre-join cap', () async {
+      final host = LanHostService();
+      addTearDown(host.dispose);
+      final port = await host.startServer(
+        roomCode: 'LANCAP01',
+        hostPlayerId: hostId,
+        hostDisplayName: 'Alice',
+        boardSize: 9,
+        maxPlayers: 2, // cap = 2 + 4 = 6
+      );
+      final socks = <Socket>[];
+      var closed = 0;
+      for (var i = 0; i < 8; i++) {
+        final s = await Socket.connect(InternetAddress.loopbackIPv4, port);
+        s.listen((_) {}, onDone: () => closed++, onError: (_) => closed++);
+        socks.add(s);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(closed, 2);
+      for (final s in socks) {
+        s.destroy();
+      }
+    });
+  });
 }

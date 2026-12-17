@@ -2,27 +2,30 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:go_engine/go_engine.dart';
+import 'package:gohackme_server/gohackme_server.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 void main() {
-  const port = '18083';
-  const wsUrl = 'ws://127.0.0.1:$port/ws';
-  late Process p;
+  // In-process server on an ephemeral port (same pipeline as bin/server.dart).
+  late HttpServer server;
+  late RoomManager roomManager;
+  late String wsUrl;
 
   setUp(() async {
-    p = await Process.start(
-      'dart',
-      ['run', 'bin/server.dart'],
-      environment: {...Platform.environment, 'PORT': port},
+    roomManager = RoomManager();
+    server = await shelf_io.serve(
+      buildServerHandler(roomManager),
+      InternetAddress.loopbackIPv4,
+      0,
     );
-    await p.stdout.first;
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    wsUrl = 'ws://127.0.0.1:${server.port}/ws';
   });
 
   tearDown(() async {
-    p.kill();
-    await p.exitCode;
+    roomManager.dispose();
+    await server.close(force: true);
   });
 
   Future<GameMessage> nextMatching(

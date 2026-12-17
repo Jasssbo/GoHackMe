@@ -31,13 +31,11 @@ class AuthNotifier extends AsyncNotifier<AuthState> {
   }
 
   Future<void> setDisplayName(String name) async {
+    final current = state.valueOrNull ?? await future;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_keyName, name);
     await NameHistoryService.addName(name);
-    final current = state.valueOrNull;
-    if (current != null) {
-      state = AsyncData(current.copyWith(displayName: name));
-    }
+    state = AsyncData(current.copyWith(displayName: name));
   }
 }
 

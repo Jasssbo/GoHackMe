@@ -1,25 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:go_engine/go_engine.dart';
 
-import '../../../../core/theme/cyberpunk_colors.dart';
+import '../../../../core/theme/xp_luna_theme.dart';
 
-/// Collapsible reference panel listing all attack payloads and their effects.
-/// Sits below the SIGNAL_LOG so the player can look up mechanics mid-game.
+/// Windows XP Help-style reference panel listing all attack payloads and effects.
 class AttackCodex extends StatefulWidget {
-  const AttackCodex({super.key});
+  final EdgeInsetsGeometry padding;
 
-  @override
-  State<AttackCodex> createState() => _AttackCodexState();
-}
+  const AttackCodex({
+    super.key,
+    this.padding = const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+  });
 
-class _AttackCodexState extends State<AttackCodex> {
-  void _openFullscreen(BuildContext context) {
+  /// Opens the fullscreen Windows XP Attack Codex modal.
+  static void showModal(BuildContext context) {
     showGeneralDialog(
       context: context,
       barrierDismissible: true,
       barrierLabel: 'Close ATTACK_CODEX',
-      barrierColor: Colors.black.withValues(alpha: 0.88),
-      transitionDuration: const Duration(milliseconds: 180),
+      barrierColor: Colors.black.withValues(alpha: 0.65),
+      transitionDuration: const Duration(milliseconds: 160),
       transitionBuilder: (ctx, anim, _, child) => FadeTransition(
         opacity: anim,
         child: ScaleTransition(
@@ -30,124 +30,129 @@ class _AttackCodexState extends State<AttackCodex> {
       pageBuilder: (ctx, _, __) {
         return SafeArea(
           child: Padding(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(12),
             child: Material(
               color: Colors.transparent,
-              child: Container(
-                width: double.infinity,
-                height: double.infinity,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF020810),
-                  border: Border.all(color: CyberpunkColors.cyanDim, width: 1),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Header row with close button
-                    Container(
-                      padding: const EdgeInsets.fromLTRB(20, 14, 14, 14),
-                      decoration: const BoxDecoration(
-                        border: Border(
-                          bottom: BorderSide(color: CyberpunkColors.cyanDim, width: 1),
-                        ),
+              child: XpDialogShell(
+                title: '// ATTACK_CODEX',
+                closeLabel: '[X]',
+                onClose: () => Navigator.of(ctx).pop(),
+                child: Flexible(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const XpPanelHeader(
+                        'HELP_INDEX :: PAYLOAD_SPECIFICATIONS',
                       ),
-                      child: Row(
-                        children: [
-                          const Text(
-                            '// ATTACK_CODEX',
-                            style: TextStyle(
-                              color: CyberpunkColors.cyanDim,
-                              fontSize: 15,
-                              letterSpacing: 3,
-                              fontFamily: 'monospace',
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const Spacer(),
-                          InkWell(
-                            onTap: () => Navigator.of(ctx).pop(),
-                            child: const Padding(
-                              padding: EdgeInsets.all(6),
-                              child: Text(
-                                '[X]',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 14,
-                                  letterSpacing: 1,
-                                  fontFamily: 'monospace',
-                                  fontWeight: FontWeight.bold,
-                                ),
+                      Expanded(
+                        child: Container(
+                          color: XpLunaColors.surfaceBeige,
+                          padding: const EdgeInsets.all(10),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              border: Border.all(
+                                color: XpLunaColors.sunkenBorder,
+                                width: 1,
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    // Entries list
-                    Expanded(
-                      child: SingleChildScrollView(
-                        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: AttackCard.all.map((card) {
-                            return Container(
-                              margin: const EdgeInsets.fromLTRB(12, 6, 12, 6),
-                              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                              decoration: BoxDecoration(
-                                border: Border(
-                                  left: BorderSide(
-                                    color: CyberpunkColors.magenta.withValues(alpha: 0.45),
-                                    width: 2,
-                                  ),
-                                ),
-                                color: CyberpunkColors.magenta.withValues(alpha: 0.03),
-                              ),
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.all(10),
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Text(
-                                        card.terminalName,
-                                        style: const TextStyle(
-                                          color: CyberpunkColors.magenta,
-                                          fontSize: 16,
-                                          letterSpacing: 1.5,
-                                          fontFamily: 'monospace',
-                                          fontWeight: FontWeight.bold,
-                                        ),
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: AttackCard.all.map((card) {
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 8),
+                                    padding: const EdgeInsets.fromLTRB(
+                                        12, 10, 12, 10),
+                                    decoration: BoxDecoration(
+                                      color: XpLunaColors.surfaceBeigeLight,
+                                      border: Border.all(
+                                        color: XpLunaColors.panelBorder,
+                                        width: 1,
                                       ),
-                                      const SizedBox(width: 14),
-                                      Text(
-                                        '${card.subnetCost} SN',
-                                        style: const TextStyle(
-                                          color: CyberpunkColors.amber,
-                                          fontSize: 14,
-                                          letterSpacing: 1,
-                                          fontFamily: 'monospace',
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    card.description,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 13,
-                                      letterSpacing: 0.3,
-                                      height: 1.6,
-                                      fontFamily: 'monospace',
                                     ),
-                                  ),
-                                ],
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Container(
+                                              width: 8,
+                                              height: 8,
+                                              margin: const EdgeInsets.only(
+                                                  right: 8),
+                                              color: XpLunaColors.selectionBlue,
+                                            ),
+                                            Expanded(
+                                              child: Text(
+                                                card.terminalName,
+                                                style: const TextStyle(
+                                                  color: XpLunaColors.headerText,
+                                                  fontSize: 13,
+                                                  letterSpacing: 0.6,
+                                                  fontFamily: XpLunaColors
+                                                      .xpTitleFontFamily,
+                                                  fontFamilyFallback: XpLunaColors
+                                                      .xpTitleFontFallback,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            ),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: Colors.white,
+                                                border: Border.all(
+                                                  color: XpLunaColors
+                                                      .sunkenBorder,
+                                                ),
+                                              ),
+                                              child: Text(
+                                                '${card.subnetCost} SN',
+                                                style: const TextStyle(
+                                                  color:
+                                                      XpLunaColors.textPrimary,
+                                                  fontSize: 11,
+                                                  fontFamily: XpLunaColors
+                                                      .xpTitleFontFamily,
+                                                  fontFamilyFallback: XpLunaColors
+                                                      .xpTitleFontFallback,
+                                                  fontWeight: FontWeight.bold,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          card.description,
+                                          style: const TextStyle(
+                                            color: XpLunaColors.textPrimary,
+                                            fontSize: 11.5,
+                                            letterSpacing: 0.2,
+                                            height: 1.5,
+                                            fontFamily:
+                                                XpLunaColors.xpFontFamily,
+                                            fontFamilyFallback:
+                                                XpLunaColors.xpFontFallback,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
                               ),
-                            );
-                          }).toList(),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -158,56 +163,25 @@ class _AttackCodexState extends State<AttackCodex> {
   }
 
   @override
+  State<AttackCodex> createState() => _AttackCodexState();
+}
+
+class _AttackCodexState extends State<AttackCodex> {
+  void _openFullscreen(BuildContext context) {
+    AttackCodex.showModal(context);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: CyberpunkColors.cyan.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(
-          color: CyberpunkColors.cyan.withValues(alpha: 0.85),
-          width: 1.2,
-        ),
-        boxShadow: CyberpunkColors.glowFor(CyberpunkColors.cyan, intensity: 1.2),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: () => _openFullscreen(context),
-          borderRadius: BorderRadius.circular(4),
-          splashColor: CyberpunkColors.cyan.withValues(alpha: 0.3),
-          highlightColor: CyberpunkColors.cyan.withValues(alpha: 0.2),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                const Icon(
-                  Icons.menu_book_rounded,
-                  size: 13,
-                  color: CyberpunkColors.cyan,
-                ),
-                const SizedBox(width: 6),
-                const Text(
-                  '// ATTACK_CODEX',
-                  style: TextStyle(
-                    color: CyberpunkColors.cyan,
-                    fontSize: 9.5,
-                    letterSpacing: 1.5,
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.bold,
-                    shadows: [
-                      Shadow(
-                        color: CyberpunkColors.cyan,
-                        blurRadius: 8,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+    return Padding(
+      padding: widget.padding,
+      child: XpButton(
+        label: '// ATTACK_CODEX',
+        icon: Icons.menu_book_rounded,
+        variant: XpButtonVariant.green,
+        onTap: () => _openFullscreen(context),
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+        fontSize: 9.5,
       ),
     );
   }

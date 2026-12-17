@@ -9,14 +9,6 @@ enum StoneColor {
   p3, // Player 3 – yellow-green
   p4; // Player 4 – red-orange
 
-  /// Human-readable label used in terminal-style UI messages.
-  String get label => switch (this) {
-        p1 => 'PLAYER_1',
-        p2 => 'PLAYER_2',
-        p3 => 'PLAYER_3',
-        p4 => 'PLAYER_4',
-      };
-
   /// Mapping from zero-based player index to [StoneColor].
   static StoneColor fromIndex(int index) => StoneColor.values[index % 4];
 }

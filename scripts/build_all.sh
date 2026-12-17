@@ -57,7 +57,7 @@ Environment:
 Outputs (in build/):
   GoHackMe-v<version>-android.apk
   GoHackMe-v<version>-android.aab
-  GoHackMe-x86_64.AppImage
+  GoHackMe-v<version>-x86_64.AppImage
   GoHackMe-v<version>-amd64.deb
   SHA256SUMS.txt
 EOF
@@ -165,7 +165,7 @@ if [[ "$SKIP_LINUX" -eq 0 ]]; then
   echo "=== [3/4] Building Linux release AppImage & .deb (v${VERSION}) ==="
   "$REPO_ROOT/scripts/build_appimage.sh" "${FLUTTER_BUILD_ARGS[@]}"
   "$REPO_ROOT/scripts/build_deb.sh" --skip-build
-  ARTIFACTS+=("GoHackMe-x86_64.AppImage" "GoHackMe-v${VERSION}-amd64.deb")
+  ARTIFACTS+=("GoHackMe-v${VERSION}-x86_64.AppImage" "GoHackMe-v${VERSION}-amd64.deb")
 else
   echo "=== [3/4] Skipping Linux builds (--skip-linux) ==="
 fi

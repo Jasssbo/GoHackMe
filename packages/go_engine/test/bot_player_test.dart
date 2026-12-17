@@ -71,6 +71,29 @@ void main() {
         isNull,
       );
     });
+
+    test('never returns a territory hole across all difficulties', () {
+      final holes = Board.standardTerritoryHoles(9);
+      // Leave only a few intersections open alongside the holes so the bot
+      // scans nearly the entire grid.
+      var board = Board(size: 9, holes: holes);
+      for (var y = 0; y < 9; y++) {
+        for (var x = 0; x < 9; x++) {
+          final pos = Position(x, y);
+          if (holes.contains(pos)) continue;
+          if (pos == const Position(0, 0) || pos == const Position(8, 8)) {
+            continue;
+          }
+          board = board.place(pos, StoneColor.p2);
+        }
+      }
+      final state = makeBotTurnState(board: board);
+      for (final difficulty in BotDifficulty.values) {
+        final move = BotPlayer.pickMove(state, 'bot', difficulty, rng: Random(3));
+        expect(move, isNotNull);
+        expect(holes.contains(move), isFalse);
+      }
+    });
   });
 
   group('BotPlayer.pickAttack', () {
@@ -100,16 +123,21 @@ void main() {
       expect(atk.targetPlayerId, 'human');
     });
 
-    test('advanced prioritizes PATCH when debuffed by an active attack', () {
+    test('intermediate skips DDOS when opponent is not richer', () {
+      final state = makeBotTurnState(subnets: {'human': 8, 'bot': 10});
+      final atk = BotPlayer.pickAttack(
+        state,
+        'bot',
+        'human',
+        BotDifficulty.intermediate,
+        rng: Random(1),
+      );
+      expect(atk, isNull);
+    });
+
+    test('advanced prioritizes PATCH when unshielded and target can attack', () {
       final state = makeBotTurnState(
         subnets: {'human': 20, 'bot': 12},
-        activeEffects: const [
-          ActiveEffect(
-            type: AttackType.psyche,
-            targetPlayerId: 'bot',
-            turnsRemaining: 2,
-          ),
-        ],
       );
       final atk = BotPlayer.pickAttack(
         state,
@@ -123,8 +151,31 @@ void main() {
       expect(atk.targetPlayerId, 'bot');
     });
 
-    test('advanced chooses TROJAN when target has strictly more subnets', () {
-      final state = makeBotTurnState(subnets: {'human': 18, 'bot': 10});
+    test('advanced does not choose PATCH solely because PSYCHE is active when already shielded', () {
+      final state = makeBotTurnState(
+        subnets: {'human': 20, 'bot': 12},
+        activeEffects: [
+          ActiveEffect(
+            type: AttackType.psyche,
+            targetPlayerId: 'bot',
+            turnsRemaining: 1,
+            expiresAt: DateTime.now().toUtc().add(const Duration(seconds: 20)),
+          ),
+        ],
+      ).copyWith(patchShields: {'human': 0, 'bot': 1});
+      final atk = BotPlayer.pickAttack(
+        state,
+        'bot',
+        'human',
+        BotDifficulty.advanced,
+        rng: Random(1),
+      );
+      expect(atk?.type, isNot(AttackType.patch));
+    });
+
+    test('advanced chooses TROJAN when target has strictly more subnets and bot is shielded', () {
+      final state = makeBotTurnState(subnets: {'human': 18, 'bot': 10})
+          .copyWith(patchShields: {'human': 0, 'bot': 1});
       final atk = BotPlayer.pickAttack(
         state,
         'bot',
@@ -135,6 +186,27 @@ void main() {
       expect(atk, isNotNull);
       expect(atk!.type, AttackType.trojan);
       expect(atk.targetPlayerId, 'human');
+    });
+
+    test('advanced skips BACKDOOR if BACKDOOR is already active', () {
+      final state = makeBotTurnState(
+        subnets: {'human': 4, 'bot': 6},
+        activeEffects: const [
+          ActiveEffect(
+            type: AttackType.backdoor,
+            targetPlayerId: 'bot',
+            turnsRemaining: 1,
+          ),
+        ],
+      );
+      final atk = BotPlayer.pickAttack(
+        state,
+        'bot',
+        'human',
+        BotDifficulty.advanced,
+        rng: Random(1),
+      );
+      expect(atk, isNull);
     });
 
     test('advanced chooses BACKDOOR in a close position when not out-subnetted', () {

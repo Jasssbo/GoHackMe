@@ -7,7 +7,7 @@
 # Requirements: wget, appimagetool (already installed at /usr/local/bin)
 # Usage:  ./scripts/build_appimage.sh [--skip-build]
 #
-# Output: build/GoHackMe-x86_64.AppImage
+# Output: build/GoHackMe-v<version>-x86_64.AppImage
 # ─────────────────────────────────────────────────────────────────────────────
 
 set -euo pipefail
@@ -19,7 +19,9 @@ APPDIR="$REPO_ROOT/build/AppDir"
 OUT_DIR="$REPO_ROOT/build"
 ICON_256_SRC="$REPO_ROOT/app/assets/images/app_icon_256.png"
 ICON_512_SRC="$REPO_ROOT/app/web/icons/Icon-512.png"
-FINAL="$OUT_DIR/GoHackMe-x86_64.AppImage"
+APP_VER_FULL="$(grep -E "^version:" "$REPO_ROOT/app/pubspec.yaml" | awk "{print \$2}")"
+VERSION="${APP_VER_FULL%%+*}"
+FINAL="$OUT_DIR/GoHackMe-v${VERSION}-x86_64.AppImage"
 
 # ── Parse args ────────────────────────────────────────────────────────────────
 SKIP_BUILD=0
@@ -94,16 +96,33 @@ chmod +x "$APPDIR/AppRun"
 echo "[4/4] Creating AppImage..."
 rm -f "$FINAL"
 
+# Downloaded appimagetool is pinned by SHA-256 so a compromised or silently
+# replaced upstream binary is never executed. Override both variables together
+# when deliberately upgrading:
+#   APPIMAGETOOL_URL=... APPIMAGETOOL_SHA256=... bash scripts/build_appimage.sh
+APPIMAGETOOL_URL="${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage}"
+APPIMAGETOOL_SHA256="${APPIMAGETOOL_SHA256:-a6d71e2b6cd66f8e8d16c37ad164658985e0cf5fcaa950c90a482890cb9d13e0}"
+
 APPIMAGE_TOOL="appimagetool"
 if ! command -v appimagetool &> /dev/null; then
-  echo "appimagetool not found on PATH. Downloading local version..."
+  echo "appimagetool not found on PATH. Using pinned local copy..."
   LOCAL_TOOL="$OUT_DIR/appimagetool-x86_64.AppImage"
   if [[ ! -f "$LOCAL_TOOL" ]]; then
     mkdir -p "$OUT_DIR"
-    wget -q --show-progress -O "$LOCAL_TOOL" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" || \
-      curl -Lo "$LOCAL_TOOL" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
-    chmod +x "$LOCAL_TOOL"
+    wget -q --show-progress -O "$LOCAL_TOOL" "$APPIMAGETOOL_URL" || \
+      curl -fLo "$LOCAL_TOOL" "$APPIMAGETOOL_URL"
   fi
+  ACTUAL_SHA256="$(sha256sum "$LOCAL_TOOL" | cut -d' ' -f1)"
+  if [[ "$ACTUAL_SHA256" != "$APPIMAGETOOL_SHA256" ]]; then
+    echo "ERROR: appimagetool SHA-256 mismatch." >&2
+    echo "  expected: $APPIMAGETOOL_SHA256" >&2
+    echo "  actual  : $ACTUAL_SHA256" >&2
+    echo "Upstream binary changed. Verify it, then set APPIMAGETOOL_SHA256 (and" >&2
+    echo "optionally APPIMAGETOOL_URL to a numbered release). Removing download." >&2
+    rm -f "$LOCAL_TOOL"
+    exit 1
+  fi
+  chmod +x "$LOCAL_TOOL"
   APPIMAGE_TOOL="$LOCAL_TOOL"
 fi
 
@@ -115,5 +134,5 @@ echo "Done!"
 echo "  Output : $FINAL"
 echo "  Size   : $(du -sh "$FINAL" | cut -f1)"
 echo ""
-echo "  To run : chmod +x GoHackMe-x86_64.AppImage && ./GoHackMe-x86_64.AppImage"
+echo "  To run : chmod +x GoHackMe-v${VERSION}-x86_64.AppImage && ./GoHackMe-v${VERSION}-x86_64.AppImage"
 echo "  Works on: Ubuntu 20.04+, Fedora 36+, Arch, Debian 11+, any x86_64 Linux"

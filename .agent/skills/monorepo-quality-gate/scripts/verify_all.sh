@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs CI-equivalent static analysis (--fatal-infos) and tests across the
-# GoHackMe monorepo in dependency order: go_engine -> server -> app.
+# Runs the CI-equivalent gate (.github/workflows/ci.yml) across the GoHackMe
+# monorepo: privacy & version hygiene -> audio loudness -> go_engine -> server
+# -> app. Dart/Flutter analysis is fatal on infos.
 #
 # Usage:
 #   bash .agent/skills/monorepo-quality-gate/scripts/verify_all.sh
@@ -24,13 +25,13 @@ while [[ $# -gt 0 ]]; do
     --package)
       TARGET="${2:-}"
       if [[ -z "${TARGET}" ]]; then
-        echo "ERROR: --package requires a value (all|engine|server|app)" >&2
+        echo "ERROR: --package requires a value (all|privacy|audio|engine|server|app)" >&2
         exit 2
       fi
       shift 2
       ;;
     -h|--help)
-      echo "Usage: $0 [--skip-pub-get] [--package all|engine|server|app]"
+      echo "Usage: $0 [--skip-pub-get] [--package all|privacy|audio|engine|server|app]"
       exit 0
       ;;
     *)
@@ -59,9 +60,25 @@ require_cmd() {
   fi
 }
 
+run_privacy() {
+  require_cmd python3
+  echo "==> [1/5] privacy & release hygiene audit + version-bump tests"
+  bash "${REPO_ROOT}/.agent/skills/privacy-and-release/scripts/privacy_audit.sh"
+  bash "${REPO_ROOT}/scripts/test_bump_version.sh"
+}
+
+run_audio() {
+  require_cmd python3
+  require_cmd ffmpeg
+  require_cmd ffprobe
+  echo "==> [2/5] audio loudness & true-peak audit"
+  python3 "${REPO_ROOT}/scripts/check_audio_loudness.py" --strict-categories
+  python3 -m unittest "${REPO_ROOT}/scripts/test_check_audio_loudness.py" -v
+}
+
 run_engine() {
   require_cmd dart
-  echo "==> [1/3] packages/go_engine: purity check, analyze & test"
+  echo "==> [3/5] packages/go_engine: purity check, analyze & test"
   if grep -rnE "(import|export)[[:space:]]+['\"](dart:(io|ui)|package:flutter/)" "${REPO_ROOT}/packages/go_engine/lib/"; then
     echo "ERROR: packages/go_engine/lib/ must remain 100% pure Dart (no dart:io, dart:ui, or package:flutter imports)." >&2
     exit 1
@@ -77,19 +94,23 @@ run_engine() {
 
 run_server() {
   require_cmd dart
-  echo "==> [2/3] server: analyze & test"
+  echo "==> [4/5] server: analyze, test & AOT compile"
   pushd "${REPO_ROOT}/server" >/dev/null
   if [[ "${SKIP_PUB_GET}" == "false" ]]; then
     dart pub get
   fi
   dart analyze --fatal-infos
   dart test --reporter=expanded
+  local tmp_bin
+  tmp_bin="$(mktemp)"
+  dart compile exe bin/server.dart -o "${tmp_bin}"
+  rm -f "${tmp_bin}"
   popd >/dev/null
 }
 
 run_app() {
   require_cmd flutter
-  echo "==> [3/3] app: analyze & test"
+  echo "==> [5/5] app: analyze & test"
   pushd "${REPO_ROOT}/app" >/dev/null
   if [[ "${SKIP_PUB_GET}" == "false" ]]; then
     flutter pub get
@@ -101,9 +122,17 @@ run_app() {
 
 case "${TARGET}" in
   all)
+    run_privacy
+    run_audio
     run_engine
     run_server
     run_app
+    ;;
+  privacy)
+    run_privacy
+    ;;
+  audio)
+    run_audio
     ;;
   engine)
     run_engine
@@ -115,7 +144,7 @@ case "${TARGET}" in
     run_app
     ;;
   *)
-    echo "ERROR: Invalid --package value '${TARGET}' (expected: all|engine|server|app)" >&2
+    echo "ERROR: Invalid --package value '${TARGET}' (expected: all|privacy|audio|engine|server|app)" >&2
     exit 2
     ;;
 esac

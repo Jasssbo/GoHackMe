@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_engine/go_engine.dart';
+import 'package:gohackme/core/graphics/graphics_settings_provider.dart';
 import 'package:gohackme/core/localization/app_localizations.dart';
 import 'package:gohackme/core/performance/performance_provider.dart';
 import 'package:gohackme/core/theme/cyberpunk_colors.dart';
@@ -13,7 +16,8 @@ import 'package:gohackme/features/lobby/widgets/navi_command_parser.dart';
 
 void main() {
   group('DisplayNameValidator', () {
-    test('accepts clean handles up to 20 chars including international scripts', () {
+    test('accepts clean handles up to 20 chars including international scripts',
+        () {
       expect(DisplayNameValidator.validate('Lain'), isNull);
       expect(DisplayNameValidator.validate('Node_01-Alpha'), isNull);
       expect(DisplayNameValidator.validate('José_99'), isNull);
@@ -28,7 +32,9 @@ void main() {
       expect(DisplayNameValidator.validate('line\nbreak'), isNotNull);
     });
 
-    test('liveWarning warns on non-Latin/emoji and oversized names without blocking CJK', () {
+    test(
+        'liveWarning warns on non-Latin/emoji and oversized names without blocking CJK',
+        () {
       expect(DisplayNameValidator.liveWarning('Lain'), isNull);
       expect(DisplayNameValidator.liveWarning('Lain🔥'), isNotNull);
       expect(DisplayNameValidator.liveWarning('玲音'), isNotNull);
@@ -55,13 +61,78 @@ void main() {
       final perfSet = parseNaviCommand('perf save');
       expect((perfSet as NaviPerfCommand).modeCode, 'save');
       expect((parseNaviCommand('perf') as NaviPerfCommand).modeCode, isNull);
+
+      final gfxView = parseNaviCommand('gfx');
+      expect(gfxView, isA<NaviGfxCommand>());
+      expect((gfxView as NaviGfxCommand).subcommand, isNull);
+
+      final gfxPreset = parseNaviCommand('gfx preset crunchy');
+      expect((gfxPreset as NaviGfxCommand).subcommand, 'preset');
+      expect(gfxPreset.value, 'crunchy');
+    });
+
+    test(
+        'GraphicsSettingsNotifier updates bits, options, presets, and quantizeColor',
+        () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final notifier = container.read(graphicsSettingsProvider.notifier);
+
+      expect(
+          container.read(graphicsSettingsProvider), const GraphicsSettings());
+      expect(container.read(graphicsSettingsProvider).bitDepth,
+          ColorBitDepth.bit6);
+      expect(container.read(graphicsSettingsProvider).showFractal, isTrue);
+
+      notifier.setBitDepth(ColorBitDepth.bit2);
+      expect(container.read(graphicsSettingsProvider).bitDepth,
+          ColorBitDepth.bit2);
+
+      expect(notifier.setOption('rain', false), isTrue);
+      expect(container.read(graphicsSettingsProvider).showRain, isFalse);
+      expect(notifier.setOption('fractal', false), isTrue);
+      expect(container.read(graphicsSettingsProvider).showFractal, isFalse);
+      notifier.setShowFractal(true);
+      expect(container.read(graphicsSettingsProvider).showFractal, isTrue);
+      expect(notifier.setOption('unknown_flag', true), isFalse);
+
+      expect(notifier.applyPreset('austerity'), isTrue);
+      final austerity = container.read(graphicsSettingsProvider);
+      expect(austerity.worldStyle, BoardWorldStyle.austerityIso);
+      expect(austerity.bitDepth, ColorBitDepth.bit6);
+      expect(austerity.showCity, isFalse);
+      expect(austerity.showFractal, isFalse);
+      expect(austerity.showDither, isTrue);
+
+      expect(notifier.setOption('menger', true), isTrue);
+      expect(container.read(graphicsSettingsProvider).showFractal, isTrue);
+
+      // Switching back restores retro's remembered tweaks, not its defaults.
+      expect(notifier.applyPreset('retro'), isTrue);
+      expect(container.read(graphicsSettingsProvider).bitDepth,
+          ColorBitDepth.bit2);
+
+      notifier.reset();
+      expect(
+          container.read(graphicsSettingsProvider), const GraphicsSettings());
+
+      final q2 = quantizeColor(const Color(0xFF884422), ColorBitDepth.bit2);
+      expect(q2.r == 0.0 || q2.r == 1.0, isTrue);
+      expect(q2.g == 0.0 || q2.g == 1.0, isTrue);
+      expect(q2.b == 0.0 || q2.b == 1.0, isTrue);
     });
 
     test('resolves static help topics and reports unknown commands', () {
       final help = parseNaviCommand('help');
       expect(help, isA<NaviStaticResponseCommand>());
       expect(
-        (help as NaviStaticResponseCommand).lines.any((l) => l.contains('[perf]')),
+        (help as NaviStaticResponseCommand)
+            .lines
+            .any((l) => l.contains('[perf]')),
+        isTrue,
+      );
+      expect(
+        help.lines.any((l) => l.contains('[gfx]')),
         isTrue,
       );
 
@@ -69,7 +140,32 @@ void main() {
       expect(unknown, isA<NaviUnknownCommand>());
     });
 
-    test('attack codex text in topic [3] matches go_engine AttackCard costs', () {
+    test('credits page lists the licence and every bundled font family', () {
+      final credits = parseNaviCommand('credits');
+      expect(credits, isA<NaviStaticResponseCommand>());
+      final text = (credits as NaviStaticResponseCommand).lines.join('\n');
+      expect(text, contains('GNU Affero General Public License'));
+      expect(text, contains('https://github.com/Jasssbo/GoHackMe_Flutter'));
+      expect(text, contains('CC BY-SA 3.0'));
+
+      // Adding a font to pubspec.yaml without crediting it fails here.
+      final families = RegExp(r'^\s*- family:\s*(\S+)', multiLine: true)
+          .allMatches(File('pubspec.yaml').readAsStringSync())
+          .map((m) => m.group(1)!)
+          .toList();
+      expect(families, isNotEmpty);
+      for (final family in families) {
+        final shown = family == 'ShareTechMono' ? 'Share Tech Mono' : family;
+        expect(text, contains(shown), reason: '$family is not credited');
+      }
+      expect(
+        naviResponses['help']!.any((l) => l.contains('[credits]')),
+        isTrue,
+      );
+    });
+
+    test('attack codex text in topic [3] matches go_engine AttackCard costs',
+        () {
       final codexText = naviResponses['3']!.join('\n');
       for (final card in AttackCard.all) {
         expect(
@@ -87,11 +183,14 @@ void main() {
   });
 
   group('GlitchOverlay accessibility & power-save', () {
-    testWidgets('wraps decorative scanlines in ExcludeSemantics and respects powerSave',
+    testWidgets(
+        'wraps decorative scanlines in ExcludeSemantics and respects powerSave',
         (tester) async {
       final container = ProviderContainer();
       addTearDown(container.dispose);
-      container.read(performanceModeProvider.notifier).setMode(PerformanceMode.powerSave);
+      container
+          .read(performanceModeProvider.notifier)
+          .setMode(PerformanceMode.powerSave);
 
       final burst = ValueNotifier<int>(0);
       addTearDown(burst.dispose);
@@ -119,11 +218,31 @@ void main() {
       burst.value++;
       await tester.pump();
       expect(overlayExclude, findsOneWidget);
+
+      // Disabling scanlines removes the scanline ExcludeSemantics layer.
+      container
+          .read(graphicsSettingsProvider.notifier)
+          .setOption('scanlines', false);
+      await tester.pump();
+      expect(overlayExclude, findsNothing);
+
+      // Even in high performance mode, disabling glitch suppresses bursts.
+      container
+          .read(performanceModeProvider.notifier)
+          .setMode(PerformanceMode.high);
+      container
+          .read(graphicsSettingsProvider.notifier)
+          .setOption('glitch', false);
+      await tester.pump();
+      burst.value++;
+      await tester.pump();
+      expect(overlayExclude, findsNothing);
     });
   });
 
   group('GlowingBoardBorder & GameStatusStrip', () {
-    testWidgets('GlowingBoardBorder renders static YOUR TURN frame in powerSave',
+    testWidgets(
+        'GlowingBoardBorder renders static YOUR TURN frame in powerSave',
         (tester) async {
       final container = ProviderContainer();
       addTearDown(container.dispose);

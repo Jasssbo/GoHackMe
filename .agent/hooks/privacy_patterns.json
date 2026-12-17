@@ -1,0 +1,32 @@
+{
+  "_comment": "Single source of truth for the Zero-Data / secret-hygiene patterns. Read by .agent/hooks/privacy_secret_guard.py (agent edit guard) and .agent/skills/privacy-and-release/scripts/privacy_audit.sh (CI). Every regex must be valid in both Python `re` and POSIX `grep -E`; all matching is case-insensitive.",
+  "secret_paths": [
+    "(^|/)key\\.properties$",
+    "\\.(keystore|jks)$",
+    "(^|/)\\.env(\\.[^/]+)?$",
+    "(^|/)secrets\\.dart$",
+    "(^|/)google-services\\.json$",
+    "(^|/)GoogleService-Info\\.plist$"
+  ],
+  "runtime_code_roots": [
+    "app/lib/",
+    "app/android/",
+    "app/ios/",
+    "server/lib/",
+    "server/bin/",
+    "packages/go_engine/lib/"
+  ],
+  "runtime_manifests": [
+    "app/pubspec.yaml",
+    "server/pubspec.yaml",
+    "packages/go_engine/pubspec.yaml"
+  ],
+  "forbidden_runtime_tokens": [
+    {"pattern": "ipapi\\.co", "message": "External IP geolocation API (ipapi.co)"},
+    {"pattern": "ip-api\\.com", "message": "External IP geolocation API (ip-api.com)"},
+    {"pattern": "firebase_analytics|firebase_crashlytics|firebase-analytics|firebase-crashlytics", "message": "Third-party telemetry SDK"},
+    {"pattern": "google_mobile_ads|play-services-ads|facebook_app_events|appsflyer", "message": "Advertising/tracking SDK"},
+    {"pattern": "allowRuntimeFetching *= *true", "message": "GoogleFonts runtime CDN fetching"}
+  ],
+  "hardcoded_server_url": "https?://[A-Za-z0-9-]+\\.onrender\\.com"
+}

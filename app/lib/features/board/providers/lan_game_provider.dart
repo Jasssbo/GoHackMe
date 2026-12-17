@@ -22,13 +22,17 @@ enum LanRole { host, client }
 enum LanGameStatus {
   /// Nothing started.
   idle,
+
   /// Host: server started, broadcasting, waiting for players.
   /// Client: connected to host, waiting for host to start.
   waiting,
+
   /// Game is in progress.
   playing,
+
   /// Game finished (final scoring phase or finished).
   over,
+
   /// A network or protocol error occurred.
   error,
 }
@@ -244,8 +248,8 @@ class LanGameNotifier extends Notifier<LanGameState> {
   }
 
   void pass() {
-    _transport?.sendAction(
-        GameMessage.pass(playerId: state.localPlayerId, roomId: state.roomCode));
+    _transport?.sendAction(GameMessage.pass(
+        playerId: state.localPlayerId, roomId: state.roomCode));
   }
 
   void launchAttack(AttackAction action) {
@@ -297,8 +301,7 @@ class LanGameNotifier extends Notifier<LanGameState> {
   // ── Stream callbacks ──────────────────────────────────────────────────────
 
   void _onGameState(GameState gs) {
-    final isOver =
-        gs.phase == GamePhase.finished || gs.phase == GamePhase.scoring;
+    final isOver = gs.phase == GamePhase.scoring;
     state = state.copyWith(
       status: isOver ? LanGameStatus.over : LanGameStatus.playing,
       gameState: gs,
@@ -310,6 +313,24 @@ class LanGameNotifier extends Notifier<LanGameState> {
   }
 
   void _onError(String msg) {
+    const fatalDuringPlay = {
+      'HOST_DISCONNECTED',
+      'HOST_TIMEOUT',
+      'HOST_MESSAGE_TOO_LARGE',
+      'ROOM_NOT_FOUND',
+      'ROOM_FULL',
+      'ROOM_CLOSED',
+      'DUPLICATE_PLAYER_ID',
+      'INVALID_PLAYER_ID_FORMAT',
+      'INVALID_RECONNECT_TOKEN',
+    };
+    if (state.status == LanGameStatus.playing &&
+        !fatalDuringPlay.contains(msg)) {
+      if (_transport is! LanClientService) {
+        _addLog('ACTION_ERROR: $msg');
+      }
+      return;
+    }
     state = state.copyWith(
       status: LanGameStatus.error,
       errorMessage: msg,
@@ -384,4 +405,3 @@ final lanGameCoreProvider = Provider<LanGameState>((ref) {
       )));
   return ref.read(lanGameProvider);
 });
-

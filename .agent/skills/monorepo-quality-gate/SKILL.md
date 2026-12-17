@@ -1,32 +1,41 @@
 ---
 name: monorepo-quality-gate
 description: >-
-  Runs full-monorepo static analysis and tests via verify_all.sh and defines
-  GoHackMe-specific test harness conventions across packages/go_engine, server,
-  and app. Use before finishing feature work, opening PRs, or diagnosing CI failures.
+  Runs the CI-equivalent gate (verify_all.sh) across privacy, audio,
+  packages/go_engine, server and app, and defines the test-harness conventions
+  for each package. Use before finishing any code change or opening a PR, when
+  writing new tests, or when diagnosing a CI failure.
 ---
 
 # Monorepo Quality Gate (`verify_all.sh`)
 
-GoHackMe enforces `--fatal-infos` across all three packages (mirroring `.github/workflows/ci.yml`).
+`verify_all.sh` mirrors [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml) job for job. If you change one, change the other.
 
-## Run the Automated Gate
+## Run the gate
 
 ```bash
-bash .agent/skills/monorepo-quality-gate/scripts/verify_all.sh
+bash .agent/skills/monorepo-quality-gate/scripts/verify_all.sh                    # everything
+bash .agent/skills/monorepo-quality-gate/scripts/verify_all.sh --package server   # one gate
+bash .agent/skills/monorepo-quality-gate/scripts/verify_all.sh --skip-pub-get     # deps already resolved
 ```
 
-Options:
-- `--package engine|server|app` — run checks for a single package.
-- `--skip-pub-get` — skip `pub get` when dependencies are already resolved.
+| Gate (`--package`) | Runs | Needs |
+|---|---|---|
+| `privacy` | `privacy_audit.sh` + `scripts/test_bump_version.sh` | bash, git, python3 |
+| `audio` | `scripts/check_audio_loudness.py --strict-categories` + its unit tests | python3, ffmpeg, ffprobe |
+| `engine` | purity grep → `dart analyze --fatal-infos` → `dart test` | dart |
+| `server` | `dart analyze --fatal-infos` → `dart test --reporter=expanded` → `dart compile exe` | dart |
+| `app` | `flutter analyze --fatal-infos` → `flutter test` | flutter |
 
-Dependency order:
-1. `packages/go_engine`: `dart analyze --fatal-infos` → `dart test`
-2. `server`: `dart analyze --fatal-infos` → `dart test --reporter=expanded`
-3. `app`: `flutter analyze --fatal-infos` → `flutter test`
+`all` runs them in that order. The script finds Flutter through `app/android/local.properties` when it is not on `PATH`. The Docker image build runs in CI only (`docker build -t gohackme-server .` locally when you touch `Dockerfile`).
 
-## Package Test Harness Conventions
+## Test-harness conventions
 
-- **`packages/go_engine/test/`**: Pass a seeded `Random(seed)` to `BotPlayer` for determinism.
-- **`server/test/`**: Use isolated ports (`1808x`) for process tests or mock `WebSocketChannel` sinks + injectable `GameRoom` durations (`turnTimeout`, `psycheTurnTimeout`, `reconnectGrace`) for fast deterministic unit tests. Register `addTearDown` to close sockets/processes.
-- **`app/test/`**: Test `Notifier`s via `ProviderContainer` with fake `IGameTransport`s; test widgets with `ProviderScope` overrides and mocked `AudioService` / `SavedGameService` so tests never touch audio hardware or real disks.
+- **`packages/go_engine/test/`**: pure `package:test`. Seed `BotPlayer` with `Random(seed)` and give `RoomTurnController` an injected `clock`.
+- **`server/test/`**:
+  - End-to-end tests serve `buildServerHandler()` in-process on an ephemeral loopback port (`server_test.dart`, `game_room_test.dart`). Never spawn `bin/server.dart` or hardcode ports.
+  - Unit tests use the in-memory `WebSocketChannel` fake (`room_manager_and_restore_test.dart`) and the injectable `GameRoom` durations (`turnTimeout`, `psycheTurnTimeout`, `reconnectGrace`) and middleware `clock`.
+  - Close servers, sockets and rooms in `addTearDown`.
+- **`app/test/`**:
+  - Test notifiers through `ProviderContainer` with a hand-written fake `IGameTransport`.
+  - Test widgets under `ProviderScope` overrides, for example `audioServiceProvider.overrideWithValue(...)`, so tests never touch audio hardware, real disks or the network.

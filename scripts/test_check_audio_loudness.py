@@ -125,12 +125,12 @@ class AudioLoudnessEndToEndTests(unittest.TestCase):
         )
 
     def test_valid_files_pass_across_lufs_and_short_rms(self) -> None:
-        # Stereo 1 kHz sine at -15.3 dB peak ≈ -16.0 LUFS (impact_sfx target)
-        _generate_tone(self.audio_dir / "atk_good.wav", duration=1.0, volume_db=-15.3)
-        # Short clip (< 0.45s) uses active RMS fallback; -18.0 dB peak ≈ -21.0 dB RMS (ui_sfx target)
-        _generate_tone(self.audio_dir / "boot_beep.wav", duration=0.12, volume_db=-18.0)
-        # Music track at -21.3 dB peak ≈ -22.0 LUFS (music target)
-        _generate_tone(self.audio_dir / "music" / "bgm_match.wav", duration=1.5, volume_db=-21.3)
+        # Stereo 1 kHz sine at -25.3 dB peak ≈ -26.0 LUFS (impact_sfx target)
+        _generate_tone(self.audio_dir / "atk_good.wav", duration=1.0, volume_db=-25.3)
+        # Short clip (< 0.45s) uses active RMS fallback; -28.0 dB peak ≈ -31.0 dB RMS (ui_sfx target)
+        _generate_tone(self.audio_dir / "menu_select.wav", duration=0.12, volume_db=-28.0)
+        # Music track at -31.3 dB peak ≈ -32.0 LUFS (music target)
+        _generate_tone(self.audio_dir / "music" / "bgm_match.wav", duration=1.5, volume_db=-31.3)
 
         proc = self._run_cli("--strict-categories", "--json")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -139,14 +139,14 @@ class AudioLoudnessEndToEndTests(unittest.TestCase):
 
         modes = {item["file"]: item["metric_mode"] for item in report["results"]}
         self.assertEqual(modes["atk_good.wav"], "LUFS")
-        self.assertEqual(modes["boot_beep.wav"], "RMS")
+        self.assertEqual(modes["menu_select.wav"], "RMS")
         self.assertEqual(modes["music/bgm_match.wav"], "LUFS")
 
     def test_detects_too_loud_too_quiet_hot_peak_and_silence(self) -> None:
         # Too loud & clipping risk (0 dB peak ≈ -3 LUFS)
         _generate_tone(self.audio_dir / "atk_hot.wav", duration=0.8, volume_db=-0.2)
-        # Too quiet (-35 dB peak ≈ -38 LUFS)
-        _generate_tone(self.audio_dir / "atk_quiet.wav", duration=0.8, volume_db=-35.0)
+        # Too quiet (-45 dB peak ≈ -45.7 LUFS)
+        _generate_tone(self.audio_dir / "atk_quiet.wav", duration=0.8, volume_db=-45.0)
         # Digital silence
         _generate_silence(self.audio_dir / "connect.wav", duration=0.6)
 
@@ -162,7 +162,7 @@ class AudioLoudnessEndToEndTests(unittest.TestCase):
         self.assertTrue(any("silent" in r for r in by_file["connect.wav"]["reasons"]))
 
     def test_strict_categories_flags_uncategorized_file(self) -> None:
-        _generate_tone(self.audio_dir / "mystery_sound.wav", duration=0.8, volume_db=-21.3)
+        _generate_tone(self.audio_dir / "mystery_sound.wav", duration=0.8, volume_db=-31.3)
 
         non_strict = self._run_cli("--json")
         self.assertEqual(non_strict.returncode, 0)
@@ -179,7 +179,7 @@ class AudioLoudnessEndToEndTests(unittest.TestCase):
         quiet = self.audio_dir / "menu_select.wav"
         short_loud = self.audio_dir / "pass_turn.wav"
         _generate_tone(hot, duration=0.8, volume_db=-0.2)
-        _generate_tone(quiet, duration=0.8, volume_db=-35.0)
+        _generate_tone(quiet, duration=0.8, volume_db=-45.0)
         _generate_tone(short_loud, duration=0.15, volume_db=-3.0)
 
         hot_bytes_before = hot.read_bytes()

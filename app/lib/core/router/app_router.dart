@@ -2,12 +2,12 @@ import 'package:go_router/go_router.dart';
 import 'package:go_engine/go_engine.dart';
 
 import '../../features/auth/screens/auth_screen.dart';
-import '../../features/board/screens/demo_screen.dart';
 import '../../features/board/screens/hardcore_screen.dart';
 import '../../features/board/screens/lan_game_screen.dart';
 import '../../features/board/screens/lan_join_screen.dart';
 import '../../features/board/screens/local_game_screen.dart';
 import '../../features/board/screens/wired_game_screen.dart';
+import '../../features/demo/demo_screen.dart';
 import '../../features/lobby/screens/lobby_screen.dart';
 import '../../features/lobby/screens/navi_terminal_screen.dart';
 import '../../features/lobby/screens/resume_game_screen.dart';

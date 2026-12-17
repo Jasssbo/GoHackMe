@@ -1,25 +1,28 @@
 import 'dart:async';
 
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'core/router/app_router.dart';
 import 'core/theme/cyberpunk_theme.dart';
 import 'core/theme/ui_scale.dart';
+import 'services/audio_service.dart';
 
 void main() {
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
     // Enforce Zero-Data Privacy Protocol: never fetch fonts from Google CDN at runtime.
     GoogleFonts.config.allowRuntimeFetching = false;
+    _registerBundledFontLicenses();
 
     // ── Global Error Handlers ────────────────────────────────────────────────
     FlutterError.onError = (details) {
       FlutterError.presentError(details);
-      debugPrint('[GLOBAL_FLUTTER_ERROR] ${details.exceptionAsString()}\n${details.stack}');
+      debugPrint(
+          '[GLOBAL_FLUTTER_ERROR] ${details.exceptionAsString()}\n${details.stack}');
     };
 
     PlatformDispatcher.instance.onError = (error, stack) {
@@ -28,25 +31,34 @@ void main() {
     };
 
     // ── 1-1: Fire startup sound before any UI frame renders ──────────────────
-    _playStartupSound();
+    AudioService.playStartupSound();
     runApp(const ProviderScope(child: GoHackMeApp()));
   }, (error, stack) {
     debugPrint('[GLOBAL_ZONED_ERROR] $error\n$stack');
   });
 }
 
-/// Plays `1-1-startup.mp3` using a standalone [AudioPlayer] that lives
-/// entirely outside the Riverpod tree — so it fires before the first widget
-/// is built and disposes itself automatically on completion.
-void _playStartupSound() {
-  try {
-    final player = AudioPlayer();
-    player
-        .play(AssetSource('audio/boot-sequence/1-1-startup.mp3'))
-        .ignore();
-    player.onPlayerComplete.listen((_) => player.dispose());
-  } catch (_) {
-    // Audio errors must never crash the app.
+void _registerBundledFontLicenses() {
+  const entries = [
+    ('ShareTechMono', 'assets/fonts/OFL.txt'),
+    (
+      'Windows XP Title Window (XpTitle)',
+      'assets/fonts/windows-xp-title-window/license.txt',
+    ),
+    (
+      'WindowsXPlike A (XpSans)',
+      'assets/fonts/windowsxplike-a/license.txt',
+    ),
+  ];
+  for (final (package, assetPath) in entries) {
+    LicenseRegistry.addLicense(() async* {
+      try {
+        final text = await rootBundle.loadString(assetPath);
+        yield LicenseEntryWithLineBreaks([package], text);
+      } catch (_) {
+        // Minimal test harnesses without root asset bundle skip gracefully.
+      }
+    });
   }
 }
 

@@ -1,5 +1,5 @@
 {
-  "description": "GoHackMe audio loudness specification (-16 LUFS cross-platform/mobile game mix target).",
+  "description": "GoHackMe audio loudness specification (-26 LUFS cross-platform/mobile game mix target, -10 dB mix level).",
   "audio_root": "app/assets/audio",
   "extensions": [".wav", ".mp3", ".ogg", ".flac", ".m4a", ".opus"],
   "short_clip_threshold_sec": 0.45,
@@ -7,53 +7,53 @@
   "categories": {
     "impact_sfx": {
       "description": "High-impact gameplay events (attacks, captures, win/loss stingers).",
-      "target_lufs": -16.0,
-      "min_lufs": -19.0,
-      "max_lufs": -13.0,
-      "short_clip_target_rms_db": -16.0,
-      "short_clip_min_rms_db": -20.0,
-      "short_clip_max_rms_db": -12.0,
-      "max_true_peak_dbtp": -1.0
-    },
-    "voice": {
-      "description": "Spoken prompts and vocal cues (mix anchor).",
-      "target_lufs": -16.0,
-      "min_lufs": -19.0,
-      "max_lufs": -14.0,
-      "short_clip_target_rms_db": -16.0,
-      "short_clip_min_rms_db": -20.0,
-      "short_clip_max_rms_db": -13.0,
-      "max_true_peak_dbtp": -1.0
-    },
-    "ui_sfx": {
-      "description": "Frequent gameplay and UI feedback (taps, stone placement, typing, beeps).",
-      "target_lufs": -22.0,
-      "min_lufs": -26.0,
-      "max_lufs": -18.0,
-      "short_clip_target_rms_db": -21.0,
-      "short_clip_min_rms_db": -26.0,
-      "short_clip_max_rms_db": -16.0,
-      "max_true_peak_dbtp": -2.0
-    },
-    "ambient": {
-      "description": "Background loops and low-intensity terminal ambience.",
       "target_lufs": -26.0,
-      "min_lufs": -30.0,
-      "max_lufs": -22.0,
+      "min_lufs": -29.0,
+      "max_lufs": -23.0,
       "short_clip_target_rms_db": -26.0,
       "short_clip_min_rms_db": -30.0,
       "short_clip_max_rms_db": -22.0,
-      "max_true_peak_dbtp": -3.0
+      "max_true_peak_dbtp": -6.0
+    },
+    "voice": {
+      "description": "Spoken prompts and vocal cues (mix anchor).",
+      "target_lufs": -26.0,
+      "min_lufs": -29.0,
+      "max_lufs": -24.0,
+      "short_clip_target_rms_db": -26.0,
+      "short_clip_min_rms_db": -30.0,
+      "short_clip_max_rms_db": -23.0,
+      "max_true_peak_dbtp": -6.0
+    },
+    "ui_sfx": {
+      "description": "Frequent gameplay and UI feedback (taps, stone placement, typing, beeps).",
+      "target_lufs": -32.0,
+      "min_lufs": -36.0,
+      "max_lufs": -28.0,
+      "short_clip_target_rms_db": -31.0,
+      "short_clip_min_rms_db": -36.0,
+      "short_clip_max_rms_db": -26.0,
+      "max_true_peak_dbtp": -6.0
+    },
+    "ambient": {
+      "description": "Background loops and low-intensity terminal ambience.",
+      "target_lufs": -36.0,
+      "min_lufs": -40.0,
+      "max_lufs": -32.0,
+      "short_clip_target_rms_db": -36.0,
+      "short_clip_min_rms_db": -40.0,
+      "short_clip_max_rms_db": -32.0,
+      "max_true_peak_dbtp": -8.0
     },
     "music": {
       "description": "Background music tracks (sits ~6 dB below SFX/voice during gameplay).",
-      "target_lufs": -22.0,
-      "min_lufs": -25.0,
-      "max_lufs": -19.0,
-      "short_clip_target_rms_db": -22.0,
-      "short_clip_min_rms_db": -25.0,
-      "short_clip_max_rms_db": -19.0,
-      "max_true_peak_dbtp": -1.5
+      "target_lufs": -32.0,
+      "min_lufs": -35.0,
+      "max_lufs": -29.0,
+      "short_clip_target_rms_db": -32.0,
+      "short_clip_min_rms_db": -35.0,
+      "short_clip_max_rms_db": -29.0,
+      "max_true_peak_dbtp": -6.0
     }
   },
   "rules": [
@@ -79,7 +79,6 @@
     { "pattern": "menu_select.*", "category": "ui_sfx" },
     { "pattern": "connect.*", "category": "ui_sfx" },
     { "pattern": "timebomb_tick.*", "category": "ui_sfx" },
-    { "pattern": "boot_beep.*", "category": "ui_sfx" },
 
     { "pattern": "music/*", "category": "music" },
     { "pattern": "bgm_*", "category": "music" },

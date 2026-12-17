@@ -4,12 +4,9 @@ import 'dart:math';
 import 'package:go_engine/go_engine.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
-typedef OnEmpty = void Function();
+import 'server_support.dart';
 
-void _log(String tag, String msg) {
-  final ts = DateTime.now().toUtc().toIso8601String();
-  print('[$ts][$tag] $msg');
-}
+typedef OnEmpty = void Function();
 
 /// A single game room managing up to 4 connected players.
 ///
@@ -20,7 +17,9 @@ class GameRoom {
   final int boardSize;
   final OnEmpty onEmpty;
 
-  GameState? _state;
+  /// Shared turn / timeout / forfeit authority (null until the game starts).
+  RoomTurnController? _game;
+  GameState? get _state => _game?.state;
   final _connections = <String, WebSocketChannel>{}; // playerId → channel
   final _players = <Player>[];
 
@@ -28,12 +27,13 @@ class GameRoom {
   /// Only the host may trigger a force-start before the room fills.
   String? _hostPlayerId;
 
-  /// Players that disconnected mid-game and are waiting within the 30-second
-  /// reconnect window.  The room stays alive until their timers expire.
+  /// Players that disconnected mid-game and are waiting within the reconnect
+  /// grace window ([_reconnectGrace]).  The room stays alive until their timers expire.
   final _disconnectedPlayerIds = <String>{};
+  final _eliminatedPlayerIds = <String>{};
   final _reconnectTimers = <String, Timer>{};
   final _reconnectTokens = <String, String>{};
-  static const _kReconnectGrace = Duration(seconds: 30);
+  static const _kReconnectGrace = RoomTurnController.defaultReconnectGrace;
   static final _rng = Random.secure();
 
   static String _generateReconnectToken() => List<int>.generate(
@@ -41,11 +41,10 @@ class GameRoom {
         (_) => _rng.nextInt(256),
       ).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
-  // ── Turn timer ────────────────────────────────────────────────────────────
-  Timer? _turnTimer;
-  DateTime? _turnStartedAt; // wall-clock time when the current turn began
-  static const _kTurnTimeout = Duration(seconds: 15);
-  static const _kPsycheTurnTimeout = Duration(seconds: 5);
+  // ── Turn clock (enforced by [RoomTurnController]) ─────────────────────────
+  static const _kTurnTimeout = RoomTurnController.defaultTurnTimeout;
+  static const _kPsycheTurnTimeout =
+      RoomTurnController.defaultPsycheTurnTimeout;
 
   final Duration _turnTimeout;
   final Duration _psycheTurnTimeout;
@@ -68,9 +67,25 @@ class GameRoom {
     Duration turnTimeout = _kTurnTimeout,
     Duration psycheTurnTimeout = _kPsycheTurnTimeout,
     Duration reconnectGrace = _kReconnectGrace,
+    DateTime Function()? clock,
   })  : _turnTimeout = turnTimeout,
         _psycheTurnTimeout = psycheTurnTimeout,
-        _reconnectGrace = reconnectGrace;
+        _reconnectGrace = reconnectGrace,
+        _clock = clock ?? DateTime.now {
+    _lastActivityAt = _clock();
+  }
+
+  // ── Inactivity tracking ───────────────────────────────────────────────────
+
+  final DateTime Function() _clock;
+  late DateTime _lastActivityAt;
+
+  /// Wall-clock time of the last player-initiated action (join, game action,
+  /// chat, force-start, restore). Server-driven auto-passes do not count, so
+  /// [RoomManager] can reap rooms that players have abandoned.
+  DateTime get lastActivityAt => _lastActivityAt;
+
+  void _touch() => _lastActivityAt = _clock();
 
   bool get isEmpty => _connections.isEmpty && _reconnectTimers.isEmpty;
   bool get isFull => _players.length >= maxPlayers;
@@ -97,24 +112,31 @@ class GameRoom {
     WebSocketChannel channel, {
     String? reconnectToken,
   }) {
+    _touch();
+    if (_closed) return 'ROOM_CLOSED';
+    if (_eliminatedPlayerIds.contains(player.id)) {
+      return 'PLAYER_ELIMINATED';
+    }
+
     // Reconnect: player was in the game but temporarily disconnected.
     if (_disconnectedPlayerIds.contains(player.id)) {
       final expectedToken = _reconnectTokens[player.id];
       if (expectedToken != null && reconnectToken != expectedToken) {
-        _log('room:$id', 'rejected reconnect for ${player.id}: INVALID_RECONNECT_TOKEN');
+        serverLog('room:$id', 'rejected reconnect for ${player.id}: INVALID_RECONNECT_TOKEN');
         return 'INVALID_RECONNECT_TOKEN';
       }
       _disconnectedPlayerIds.remove(player.id);
+      _game?.markReconnected(player.id);
       _reconnectTimers[player.id]?.cancel();
       _reconnectTimers.remove(player.id);
       _connections[player.id] = channel;
-      _log('room:$id', 'player RECONNECTED: ${player.id} (${player.displayName})');
+      serverLog('room:$id', 'player RECONNECTED: ${player.id} (${player.displayName})');
       // Immediately sync the returning player (including current turn clock).
       channel.sink.add(GameMessage.gameStateUpdate(
         roomId: id,
         state: _state!,
         logMessage: 'RECONNECTED',
-        turnStartedAt: _turnStartedAt,
+        turnStartedAt: _game?.turnStartedAt,
       ).toJsonString());
       _broadcast(GameMessage(
         type: MessageType.playerJoined,
@@ -124,6 +146,7 @@ class GameRoom {
       return null;
     }
 
+    if (isStarted) return 'GAME_ALREADY_STARTED';
     if (isFull) return 'ROOM_FULL';
     if (_players.any((p) => p.id == player.id)) return 'ALREADY_IN_ROOM';
 
@@ -133,7 +156,7 @@ class GameRoom {
     _reconnectTokens[player.id] = token;
     // First to join is the room host.
     _hostPlayerId ??= player.id;
-    _log('room:$id', 'player joined: ${player.id} (${player.displayName}) [${_players.length}/$maxPlayers]');
+    serverLog('room:$id', 'player joined: ${player.id} (${player.displayName}) [${_players.length}/$maxPlayers]');
 
     // Send the secret reconnectToken privately to the joining socket only.
     channel.sink.add(GameMessage(
@@ -186,6 +209,7 @@ class GameRoom {
   /// Only the room host (first joiner) is authorised to call this.
   /// Returns an error string on failure, null on success.
   String? forceStart({required String requesterId}) {
+    _touch();
     if (requesterId != _hostPlayerId) return 'NOT_HOST';
     if (_state != null) return 'GAME_ALREADY_STARTED';
     if (_players.length < 2) return 'NOT_ENOUGH_PLAYERS';
@@ -194,57 +218,31 @@ class GameRoom {
   }
 
   void removePlayer(String playerId) {
+    if (_closed) return;
     _connections.remove(playerId);
 
     // Mid-game disconnect: keep slot alive for the reconnect grace period.
     if (_state != null && _players.any((p) => p.id == playerId)) {
-      _log('room:$id', 'player DISCONNECTED (mid-game): $playerId — grace ${_reconnectGrace.inSeconds}s');
+      serverLog('room:$id', 'player DISCONNECTED (mid-game): $playerId — grace ${_reconnectGrace.inSeconds}s');
       _disconnectedPlayerIds.add(playerId);
+      _game?.markDisconnected(playerId);
       _reconnectTimers[playerId]?.cancel();
       _reconnectTimers[playerId] = Timer(_reconnectGrace, () {
         _disconnectedPlayerIds.remove(playerId);
         _reconnectTimers.remove(playerId);
         _reconnectTokens.remove(playerId);
-        _players.removeWhere((p) => p.id == playerId);
-        // Also remove the timed-out player from the live GameState so their
-        // turn slot does not become an infinitely-stalling ghost.
-        // Adjust currentPlayerIndex if the removed player was earlier in the
-        // list — otherwise every remaining player's index shifts by -1 and
-        // the wrong player gets the next turn.
-        if (_state != null) {
-          final removedIdx =
-              _state!.players.indexWhere((p) => p.id == playerId);
-          final newPlayers =
-              _state!.players.where((p) => p.id != playerId).toList();
-          int newCurrentIdx = _state!.currentPlayerIndex;
-          if (removedIdx != -1 && removedIdx < newCurrentIdx) {
-            newCurrentIdx--;
-          }
-          if (newPlayers.isNotEmpty) {
-            newCurrentIdx = newCurrentIdx.clamp(0, newPlayers.length - 1);
-          }
-          _state = _state!.copyWith(
-            players: newPlayers,
-            currentPlayerIndex: newCurrentIdx,
-          );
-        }
-        _log('room:$id', 'player TIMED OUT after ${_reconnectGrace.inSeconds}s: $playerId');
+        _eliminatedPlayerIds.add(playerId);
+        // Keep _state.players indices intact so surviving players' StoneColors
+        // never shift in 3/4-player matches.
+        serverLog('room:$id', 'player TIMED OUT after ${_reconnectGrace.inSeconds}s: $playerId');
         _broadcast(GameMessage(
           type: MessageType.playerLeft,
           roomId: id,
           payload: {'playerId': playerId, 'reason': 'TIMED_OUT'},
         ));
-        // Forfeit only after the grace period expires without reconnection.
-        final activeCount = _players.length - _disconnectedPlayerIds.length;
-        if (_state != null &&
-            _state!.phase != GamePhase.scoring &&
-            _players.isNotEmpty &&
-            activeCount <= 1) {
-          _log('room:$id',
-              'LAST_ENTITY_STANDING (after grace expiry) — game ends by forfeit');
-          _turnTimer?.cancel();
-          _broadcastGameOver();
-        }
+        // Forfeit only after the grace period expires without reconnection;
+        // the controller also resolves the eliminated player's turns.
+        _game?.markEliminated(playerId);
         if (isEmpty) onEmpty();
       });
       _broadcast(GameMessage(
@@ -258,28 +256,14 @@ class GameRoom {
     // Pre-game: if the room host leaves before the game starts, dissolve the room
     // immediately to prevent hostless ghost lobbies in the Wired browser.
     if (_state == null && playerId == _hostPlayerId) {
-      _log('room:$id', 'host left pre-game: $playerId — closing room');
-      _broadcast(GameMessage.error(reason: 'ROOM_CLOSED', roomId: id));
-      for (final ch in _connections.values) {
-        try {
-          ch.sink.close();
-        } catch (_) {}
-      }
-      _connections.clear();
-      _players.clear();
-      _claimedSlots.clear();
-      _reconnectTokens.clear();
-      for (final t in _reconnectTimers.values) {
-        t.cancel();
-      }
-      _reconnectTimers.clear();
-      _disconnectedPlayerIds.clear();
+      serverLog('room:$id', 'host left pre-game: $playerId — closing room');
+      close();
       onEmpty();
       return;
     }
 
     // Pre-game guest or player not found: immediate removal.
-    _log('room:$id', 'player left (pre-game): $playerId');
+    serverLog('room:$id', 'player left (pre-game): $playerId');
     _players.removeWhere((p) => p.id == playerId);
     _claimedSlots.remove(playerId);
     _reconnectTokens.remove(playerId);
@@ -294,6 +278,7 @@ class GameRoom {
   // ── Game actions ──────────────────────────────────────────────────────────
 
   void handleAction(GameMessage message, {required String verifiedPlayerId}) {
+    _touch();
     if (_state == null) {
       _sendError(verifiedPlayerId, 'GAME_NOT_STARTED');
       return;
@@ -310,11 +295,7 @@ class GameRoom {
           _sendError(verifiedPlayerId, 'INVALID_COORDINATES');
           return;
         }
-        if (!_state!.board.isInBounds(Position(x, y))) {
-          _sendError(verifiedPlayerId, 'POSITION_OUT_OF_BOUNDS');
-          return;
-        }
-        _log('room:$id', 'placeStone: player=$verifiedPlayerId pos=($x,$y)');
+        serverLog('room:$id', 'placeStone: player=$verifiedPlayerId pos=($x,$y)');
         result = GameEngine.placeStone(
           _state!,
           verifiedPlayerId, // use server-verified id, not client-supplied
@@ -322,11 +303,11 @@ class GameRoom {
         );
 
       case MessageType.pass:
-        _log('room:$id', 'pass: player=$verifiedPlayerId');
+        serverLog('room:$id', 'pass: player=$verifiedPlayerId');
         result = GameEngine.pass(_state!, verifiedPlayerId);
 
       case MessageType.endAttackPhase:
-        _log('room:$id', 'endAttackPhase: player=$verifiedPlayerId');
+        serverLog('room:$id', 'endAttackPhase: player=$verifiedPlayerId');
         result = GameEngine.endAttackPhase(_state!, verifiedPlayerId);
 
       case MessageType.performAttack:
@@ -342,81 +323,22 @@ class GameRoom {
           _sendError(verifiedPlayerId, 'INVALID_ATTACK_PAYLOAD');
           return;
         }
-        _log('room:$id', 'attack: player=$verifiedPlayerId type=${action.type.name} target=${action.targetPlayerId}');
+        serverLog('room:$id', 'attack: player=$verifiedPlayerId type=${action.type.name} target=${action.targetPlayerId}');
         result = GameEngine.launchAttack(_state!, action);
 
       default:
-        _sendError(verifiedPlayerId, 'UNKNOWN_ACTION: ${message.type.name}');
+        serverLog('room:$id', 'unknown action ${message.type.name} from $verifiedPlayerId');
+        _sendError(verifiedPlayerId, 'UNKNOWN_ACTION');
         return;
     }
 
-    if (result is ActionSuccess) {
-      _state = result.newState;
-      if (GameEngine.isGameOver(_state!)) {
-        _turnTimer?.cancel();
-        _turnStartedAt = null;
-        _broadcastState(logMessage: result.logMessage);
-        _broadcastGameOver();
-      } else {
-        _resetTurnTimer();
-        _broadcastState(logMessage: result.logMessage);
-      }
-    } else if (result is ActionFailure) {
-      _log('room:$id', 'action rejected: player=$verifiedPlayerId reason=${(result).reason}');
-      _sendError(verifiedPlayerId, (result).reason);
+    if (_game!.commit(result) case ActionFailure(:final reason)) {
+      serverLog('room:$id', 'action rejected: player=$verifiedPlayerId reason=$reason');
+      _sendError(verifiedPlayerId, reason);
     }
   }
 
   // ── Internals ─────────────────────────────────────────────────────────────
-
-  /// Resets (or starts) the turn clock for the current player (15 s default,
-  /// 5 s when afflicted by [AttackType.psyche]).
-  /// When it fires the server auto-passes on behalf of the inactive player so
-  /// consecutive AFK timeouts still resolve cleanly into scoring.
-  void _resetTurnTimer() {
-    _turnTimer?.cancel();
-    _turnStartedAt = DateTime.now().toUtc();
-    if (_state == null || _state!.phase == GamePhase.scoring) return;
-    final playerId = _state!.currentPlayerId;
-    final isPsyche = _state!.hasEffect(playerId, AttackType.psyche);
-    final timeout = isPsyche ? _psycheTurnTimeout : _turnTimeout;
-    _turnTimer = Timer(timeout, () {
-      if (_state == null) return;
-      if (_state!.currentPlayerId != playerId) return; // already advanced
-      _log('room:$id', 'TURN_TIMEOUT (${timeout.inSeconds}s): auto-passing for player=$playerId phase=${_state!.phase.name}');
-      final ActionResult result;
-      if (_state!.phase == GamePhase.attack) {
-        result = GameEngine.pass(_state!, playerId);
-      } else {
-        // hijackedVictimPlacement: pass is invalid; auto-place the hijacked
-        // stone (or cancel the hijack) so the room never stalls.
-        result = GameEngine.autoResolveHijackedPlacement(_state!);
-      }
-      if (result is ActionSuccess) {
-        _state = result.newState;
-        if (GameEngine.isGameOver(_state!)) {
-          _turnTimer?.cancel();
-          _turnStartedAt = null;
-          _broadcastGameOver();
-          return;
-        }
-        _broadcastState(logMessage: 'TURN_TIMEOUT');
-        // If only one entity remains connected, award them the win.
-        final activeCount = _players.length - _disconnectedPlayerIds.length;
-        if (activeCount <= 1 && _players.length > 1) {
-          _log('room:$id', 'LAST_ENTITY_STANDING — game ends by forfeit');
-          _broadcastGameOver();
-          _turnTimer?.cancel();
-          return;
-        }
-        _resetTurnTimer();
-      } else {
-        // Never leave the clock dead if auto-resolution unexpectedly failed.
-        _log('room:$id', 'TURN_TIMEOUT: auto-resolve failed for player=$playerId');
-        _resetTurnTimer();
-      }
-    });
-  }
 
   // ── Restore-from-save API ─────────────────────────────────────────────────
 
@@ -430,6 +352,7 @@ class GameRoom {
     required int hostSlotIndex,
     required String hostPlayerId,
   }) {
+    _touch();
     if (hostPlayerId != _hostPlayerId) return 'NOT_HOST';
     if (_state != null) return 'GAME_ALREADY_STARTED';
     if (_savedState != null) return 'RESTORE_ALREADY_SEEDED';
@@ -440,7 +363,7 @@ class GameRoom {
     _savedState = savedState;
     maxPlayers = savedState.players.length;
     _claimedSlots[hostPlayerId] = hostSlotIndex;
-    _log('room:$id',
+    serverLog('room:$id',
         'restore seeded: host=$hostPlayerId slot=$hostSlotIndex players=${savedState.players.length}');
     return null;
   }
@@ -454,13 +377,14 @@ class GameRoom {
     required String playerId,
     required int slotIndex,
   }) {
+    _touch();
     final saved = _savedState;
     if (saved == null) return 'NOT_A_RESTORE_ROOM';
     if (slotIndex < 0 || slotIndex >= saved.players.length) return 'INVALID_SLOT';
     if (_claimedSlots.containsValue(slotIndex)) return 'SLOT_ALREADY_CLAIMED';
     if (_claimedSlots.containsKey(playerId)) return 'ALREADY_CLAIMED_SLOT';
     _claimedSlots[playerId] = slotIndex;
-    _log('room:$id', 'slot claimed: player=$playerId slot=$slotIndex');
+    serverLog('room:$id', 'slot claimed: player=$playerId slot=$slotIndex');
     _tryStartRestored();
     return null;
   }
@@ -475,21 +399,35 @@ class GameRoom {
 
   /// Builds a remapped [GameState] using the new player IDs and broadcasts it.
   void _startRestored(GameState saved) {
-    _state = SaveRestore.remap(saved, _claimedSlots);
-    final newPlayers = _state!.players;
-
-    _log('room:$id', 'game RESTORED — ${newPlayers.length} players from save');
-    _resetTurnTimer();
-    _broadcastState(logMessage: 'GAME_RESTORED');
+    final restored = SaveRestore.remap(saved, _claimedSlots);
+    serverLog('room:$id', 'game RESTORED — ${restored.players.length} players from save');
+    _beginGame(restored, 'GAME_RESTORED');
   }
 
   // ── Normal game start ─────────────────────────────────────────────────────
 
   void _startGame() {
-    _state = GameState.newGame(players: _players, boardSize: boardSize);
-    _log('room:$id', 'game STARTED — ${_players.length} players, ${boardSize}x$boardSize board');
-    _resetTurnTimer();
-    _broadcastState(logMessage: 'GAME_START');
+    serverLog('room:$id', 'game STARTED — ${_players.length} players, ${boardSize}x$boardSize board');
+    _beginGame(
+      GameState.newGame(players: List<Player>.of(_players), boardSize: boardSize),
+      'GAME_START',
+    );
+  }
+
+  void _beginGame(GameState initial, String logMessage) {
+    // Players eliminated in a restored save stay out of the match.
+    _eliminatedPlayerIds.addAll(initial.eliminatedPlayerIds);
+    _game = RoomTurnController(
+      initial,
+      turnTimeout: _turnTimeout,
+      psycheTurnTimeout: _psycheTurnTimeout,
+      reconnectGrace: _reconnectGrace,
+      onState: (_, log) => _broadcastState(logMessage: log),
+      onGameOver: (_, scores, log) => _broadcastGameOver(scores, log),
+      onLog: (msg) => serverLog('room:$id', msg),
+    );
+    // Assign before start(): the initial broadcast reads [_state].
+    _game!.start(logMessage);
   }
 
   void _broadcastState({String? logMessage}) {
@@ -497,18 +435,14 @@ class GameRoom {
       roomId: id,
       state: _state!,
       logMessage: logMessage,
-      turnStartedAt: _turnStartedAt,
+      turnStartedAt: _game?.turnStartedAt,
     ));
   }
 
-  void _broadcastGameOver() {
-    final scores = Scorer.areaScore(_state!.board);
-    _log('room:$id', 'game OVER — scores: ${scores.map((k, v) => MapEntry(k.name, v))}');
-    // Force the state to the scoring phase so clients whose game-over detection
-    // relies on GamePhase (wired_game_provider._onGameState) correctly
-    // transition their UI to the game-over screen.
-    _state = _state!.copyWith(phase: GamePhase.scoring);
-    _broadcastState(logMessage: 'GAME_OVER');
+  /// Publishes the final (scoring-phase) state followed by `gameOver`.
+  void _broadcastGameOver(Map<StoneColor, int> scores, String logMessage) {
+    serverLog('room:$id', 'game OVER — scores: ${scores.map((k, v) => MapEntry(k.name, v))}');
+    _broadcastState(logMessage: logMessage);
     _broadcast(GameMessage(
       type: MessageType.gameOver,
       roomId: id,
@@ -524,7 +458,7 @@ class GameRoom {
       try {
         channel.sink.add(json);
       } catch (e) {
-        _log('room:$id', 'broadcast error (stale sink): $e');
+        serverLog('room:$id', 'broadcast error (stale sink): $e');
       }
     }
   }
@@ -542,6 +476,7 @@ class GameRoom {
   /// Broadcasts a chat message from [senderId] to all currently-connected
   /// players.  Only active connections receive it — late joiners see nothing.
   void broadcastChat(String senderId, String senderName, String text) {
+    _touch();
     // Strip '>' from senderName so the CHAT> log format stays unambiguous.
     final safeName = senderName.replaceAll('>', '');
     _broadcast(GameMessage(
@@ -551,9 +486,33 @@ class GameRoom {
     ));
   }
 
+  /// Notifies every connected client with `ROOM_CLOSED`, closes their
+  /// sockets and drops all players. Does not call [onEmpty]; the caller
+  /// decides how the room is reaped.
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _broadcast(GameMessage.error(reason: 'ROOM_CLOSED', roomId: id));
+    // Snapshot first: closing a sink can synchronously fire the socket's
+    // onDone → removePlayer, which must not mutate the map mid-iteration.
+    final channels = _connections.values.toList();
+    _connections.clear();
+    _players.clear();
+    dispose();
+    for (final ch in channels) {
+      try {
+        ch.sink.close();
+      } catch (_) {}
+    }
+  }
+
+  /// Set by [close]; a closed room ignores late joins and disconnects.
+  bool _closed = false;
+  bool get isClosed => _closed;
+
   /// Cancels all pending timers.  Called by [RoomManager] when the room is reaped.
   void dispose() {
-    _turnTimer?.cancel();
+    _game?.dispose();
     for (final t in _reconnectTimers.values) {
       t.cancel();
     }

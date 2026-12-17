@@ -7,9 +7,10 @@
 - **Pure Dart only**: Never import `flutter`, `dart:ui`, `dart:io`, or platform-specific packages. Keep zero external runtime dependencies (pure Dart stdlib only).
 - **Strict immutability**: Every model (`Position`, `Board`, `Player`, `AttackAction`, `ActiveEffect`, `GameState`) is immutable. Copy collections before mutating — never mutate maps or lists in place.
 - **Pure static engine API**: `GameEngine`, `GoRules`, `Scorer`, `AttackSystem`, and `BotPlayer` expose pure static methods with zero hidden state or singletons. `BotPlayer` methods MUST accept an explicit `Random` parameter for deterministic testing.
+- **`RoomTurnController` is the only stateful class**: it owns turn/psyche timers (`dart:async` only) for multiplayer hosts (server `GameRoom`, app `LanHostService`) and takes an injectable `clock`. It never mutates state itself — it commits `GameEngine` results. Put shared turn-flow rules here, not in either host.
 - **`GameEngine` is the sole entry point**: Downstream callers only mutate state through `GameEngine.*` returning `sealed class ActionResult`.
   - Every `ActionSuccess` automatically increments `GameState.sequenceId` (never bypass this; `WiredGameNotifier` relies on monotonic `sequenceId` to drop stale packets).
-  - Every `ActionFailure` uses a stable `UPPER_SNAKE_CASE` reason code (e.g., `NOT_YOUR_TURN`, `SUICIDE_MOVE`, `KO_VIOLATION`, `INSUFFICIENT_SUBNETS`).
+  - Every `ActionFailure` uses a stable `UPPER_SNAKE_CASE` reason code (e.g., `NOT_YOUR_TURN`, `SUICIDE_NOT_ALLOWED`, `KO_VIOLATION`, `INSUFFICIENT_SUBNETS`).
 
 ## Superko & Wire Protocol Discipline
 

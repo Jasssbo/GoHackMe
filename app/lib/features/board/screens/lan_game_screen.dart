@@ -12,7 +12,9 @@ import '../providers/lan_game_provider.dart';
 import '../../../services/lan_discovery_service.dart';
 import '../../../services/connected_player.dart';
 import '../../../services/saved_game_service.dart';
+import '../widgets/game_end_stinger.dart';
 import '../widgets/game_layout.dart';
+import '../widgets/layout/terminal_log_severity.dart';
 
 // ── LanGameScreen ─────────────────────────────────────────────────────────
 
@@ -24,6 +26,7 @@ import '../widgets/game_layout.dart';
 class LanGameScreen extends ConsumerStatefulWidget {
   /// Non-null when acting as a client.
   final LanRoom? room;
+
   /// Used only when hosting.
   final int boardSize;
   final int maxPlayers;
@@ -65,7 +68,8 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
     final auth = ref.read(authProvider).valueOrNull;
     final playerId = auth?.playerId ?? const Uuid().v4();
     final rawName = auth?.displayName ?? '';
-    final displayName = rawName.isNotEmpty ? rawName.toUpperCase() : 'ANONYMOUS';
+    final displayName =
+        rawName.isNotEmpty ? rawName.toUpperCase() : 'ANONYMOUS';
     final notifier = ref.read(lanGameProvider.notifier);
 
     final future = _isHost
@@ -142,18 +146,24 @@ class _LanGameScreenState extends ConsumerState<LanGameScreen> {
             players: ls.connectedPlayers,
             maxPlayers: ls.maxPlayers,
             logLines: ref.watch(lanGameLogProvider),
-            onStart: _isHost ? () => ref.read(lanGameProvider.notifier).startGameNow() : null,
+            onStart: _isHost
+                ? () => ref.read(lanGameProvider.notifier).startGameNow()
+                : null,
             onBack: () => _leave(context),
           ),
         );
 
       case LanGameStatus.over:
         if (ls.gameState == null) return const SizedBox.shrink();
-        return Consumer(
-          builder: (_, ref, __) => _GameOverPanel(
-            state: ls.gameState!,
-            logLines: ref.watch(lanGameLogProvider),
-            onBack: () => _leave(context),
+        return GameEndStinger(
+          state: ls.gameState!,
+          localPlayerId: ls.localPlayerId,
+          child: Consumer(
+            builder: (_, ref, __) => _GameOverPanel(
+              state: ls.gameState!,
+              logLines: ref.watch(lanGameLogProvider),
+              onBack: () => _leave(context),
+            ),
           ),
         );
 
@@ -359,8 +369,8 @@ class _WaitingPanel extends StatelessWidget {
                 child: Row(
                   children: [
                     const Text('▶ ',
-                        style:
-                            TextStyle(color: CyberpunkColors.green, fontSize: 10)),
+                        style: TextStyle(
+                            color: CyberpunkColors.green, fontSize: 10)),
                     Text(
                       p.displayName,
                       style: const TextStyle(
@@ -377,7 +387,7 @@ class _WaitingPanel extends StatelessWidget {
             if (players.length < maxPlayers)
               Row(
                 children: [
-                  if (players.length < 2) ...[    
+                  if (players.length < 2) ...[
                     const SizedBox(
                       width: 10,
                       height: 10,
@@ -418,15 +428,21 @@ class _WaitingPanel extends StatelessWidget {
                 child: ListView.builder(
                   reverse: true,
                   itemCount: logLines.length,
-                  itemBuilder: (_, i) => Text(
-                    logLines[logLines.length - 1 - i],
-                    style: const TextStyle(
-                      color: CyberpunkColors.green,
-                      fontSize: 8,
-                      fontFamily: 'monospace',
-                      height: 1.5,
-                    ),
-                  ),
+                  itemBuilder: (_, i) {
+                    final line = logLines[logLines.length - 1 - i];
+                    return Text(
+                      line,
+                      style: TextStyle(
+                        color: terminalLogColor(
+                          line,
+                          normalColor: CyberpunkColors.green,
+                        ),
+                        fontSize: 8,
+                        fontFamily: 'monospace',
+                        height: 1.5,
+                      ),
+                    );
+                  },
                 ),
               ),
             const SizedBox(height: 16),
@@ -443,8 +459,7 @@ class _WaitingPanel extends StatelessWidget {
                       backgroundColor:
                           CyberpunkColors.green.withValues(alpha: 0.15),
                       foregroundColor: CyberpunkColors.green,
-                      side:
-                          const BorderSide(color: CyberpunkColors.green),
+                      side: const BorderSide(color: CyberpunkColors.green),
                     ),
                     child: const Text('START_GAME.sh'),
                   ),
@@ -491,6 +506,7 @@ class _GameOverPanel extends StatelessWidget {
       final idx = state.players.indexOf(p);
       return colorScores[StoneColor.fromIndex(idx)] ?? 0;
     }
+
     final sorted = [...state.players]
       ..sort((a, b) => scoreOf(b).compareTo(scoreOf(a)));
 

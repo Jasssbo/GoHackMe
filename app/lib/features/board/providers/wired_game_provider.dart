@@ -21,16 +21,22 @@ enum WiredRole { host, client }
 enum WiredStatus {
   /// Nothing initialised.
   idle,
+
   /// Connecting to the server.
   connecting,
+
   /// Server is in sleep mode (Render.com cold start); retrying automatically.
   waking,
+
   /// Connected — waiting for enough players / host to start.
   waiting,
+
   /// Game in progress.
   playing,
+
   /// Game finished.
   over,
+
   /// Error occurred.
   error,
 }
@@ -47,6 +53,7 @@ class WiredGameState {
   final List<ConnectedPlayer> connectedPlayers;
   final int maxPlayers;
   final String? errorMessage;
+
   /// Server wall-clock time when the current turn started.
   /// Used by [GameLayout] to keep the turn countdown in sync after reconnects.
   final DateTime? serverTurnStartedAt;
@@ -253,8 +260,8 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
   }
 
   void pass() {
-    _transport?.sendAction(
-        GameMessage.pass(playerId: state.localPlayerId, roomId: state.roomCode));
+    _transport?.sendAction(GameMessage.pass(
+        playerId: state.localPlayerId, roomId: state.roomCode));
   }
 
   void launchAttack(AttackAction action) {
@@ -316,8 +323,7 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
     if (current != null && gs.sequenceId <= current.sequenceId) {
       return; // Ignore out-of-order / stale packet under high network jitter
     }
-    final isOver =
-        gs.phase == GamePhase.finished || gs.phase == GamePhase.scoring;
+    final isOver = gs.phase == GamePhase.scoring;
     state = state.copyWith(
       status: isOver ? WiredStatus.over : WiredStatus.playing,
       gameState: gs,
@@ -343,9 +349,10 @@ class WiredGameNotifier extends Notifier<WiredGameState> {
       'INVALID_RECONNECT_TOKEN',
     };
     // Ignore non-fatal server errors during gameplay.
-    if (state.status == WiredStatus.playing &&
-        !fatalDuringPlay.contains(msg)) {
-      _addLog('SERVER_ERROR: $msg');
+    if (state.status == WiredStatus.playing && !fatalDuringPlay.contains(msg)) {
+      if (_transport is! WiredServerService) {
+        _addLog('SERVER_ERROR: $msg');
+      }
       return;
     }
     // Server is in sleep mode (cold start) — service is auto-retrying.
@@ -512,7 +519,8 @@ final wiredGameProvider =
 /// the parent screen or 3D board subtree. Filters out muted or blocked chat.
 final wiredGameLogProvider = Provider<List<String>>((ref) {
   final (lines, muted, blocked) = ref.watch(
-    wiredGameProvider.select((s) => (s.logLines, s.isChatMuted, s.blockedSenders)),
+    wiredGameProvider
+        .select((s) => (s.logLines, s.isChatMuted, s.blockedSenders)),
   );
   if (!muted && blocked.isEmpty) return lines;
   return lines.where((line) {
@@ -548,5 +556,3 @@ final wiredGameCoreProvider = Provider<WiredGameState>((ref) {
       )));
   return ref.read(wiredGameProvider);
 });
-
-

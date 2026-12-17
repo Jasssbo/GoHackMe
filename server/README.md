@@ -1,6 +1,6 @@
 # `gohackme_server`
 
-Authoritative Dart Shelf HTTP + WebSocket game server for GoHackMe's **The Wired** online multiplayer mode (plus LAN UDP auto-discovery beacon).
+Authoritative Dart Shelf HTTP + WebSocket game server for GoHackMe's **The Wired** online multiplayer mode.
 
 ## Endpoints
 

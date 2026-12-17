@@ -40,13 +40,15 @@ testable.
 ```
 Position          — an (x, y) grid coordinate. Value type with == / hashCode.
 StoneColor        — enum p1 / p2 / p3 / p4. Index matches the player list index.
-Board             — immutable Map<Position, StoneColor>. place() and remove()
+Board             — immutable Map<Position, StoneColor> plus a fixed Set<Position>
+                    of territory `holes` (see §2.3.1). place() and remove()
                     return new Boards. operator== enables Ko detection.
 Player            — id (UUID) + displayName. Identity only; no game data.
 AttackType        — enum of all hacks (ddos, worm, patch, …).
 AttackCard        — static catalogue mapping each AttackType to subnet cost + UI label.
 AttackAction      — one attack submission: who attacked, who was targeted, where.
-ActiveEffect      — a running effect with a remaining-turns counter.
+ActiveEffect      — a running effect with a remaining-turns counter, or a
+                    wall-clock `expiresAt` for time-based effects (see §2.3.2).
 GamePhase         — enum of turn phases (lobby → attack [or hijackedVictimPlacement] → scoring → finished).
 GameState         — the entire, serialisable game state (see §2.3).
 ```
@@ -69,21 +71,91 @@ GameState         — the entire, serialisable game state (see §2.3).
 | `activeEffects` | List of ticking `ActiveEffect` objects (`ddos`, `backdoor`, `knightseye`, `psyche`, etc.). |
 | `consecutivePasses` | Consecutive passes across all players = transition to `scoring`. |
 | `sequenceId` | Monotonically increasing integer auto-incremented on every `ActionSuccess` for packet ordering validation. |
+| `offlineUntil` | `Map<playerId, DateTime>` (UTC). Reconnect deadline of each player who is offline but inside their grace window. Optional on the wire (`offlineUntil`, epoch ms); omitted when empty. |
+| `eliminatedPlayerIds` | Players whose grace expired. Their turns resolve instantly and they cannot be attacked (`TARGET_ELIMINATED`). Optional on the wire (`eliminated`); omitted when empty. |
 
 **Key helper methods on `GameState`:**
 - `currentPlayerId` — shorthand for `players[currentPlayerIndex].id`.
 - `subnetsOf(id)` — safe getter (defaults to 0).
 - `hasEffect(id, type)` — checks `activeEffects` for a specific effect on a player.
 - `currentPlayerColor(id)` — maps player ID to their `StoneColor` via list index.
+- `hasActivePsyche({playerId, now})` / `psycheExpiresAt({playerId})` — query the
+  time-based PSYCHE window (§2.3.2).
+- `offlineUntilOf(id)` / `isEliminated(id)` — presence of a player (§3.4.1).
+
+### 2.3.1 Territory holes (courtyards)
+
+Boards are not always a full grid. `Board.holes` is a fixed set of interior
+cutouts ("courtyards") that are not part of the playable board.
+
+- **Layout** — `GameState.newGame` adds `Board.standardTerritoryHoles(size)` by
+  default (`withTerritoryHoles: true`): two 2×2 cutouts on the main diagonal,
+  leaving the edges and the centre point (tengen) open. Top-left corners: 9×9 →
+  `(1,1)` and `(6,6)`; 13×13 → `(2,2)` and `(9,9)`; 19×19 → `(4,4)` and
+  `(13,13)`. Other sizes get no holes. Pass `withTerritoryHoles: false` or an
+  explicit `holes:` set to override; the demo tutorial uses a hole-free board.
+- **Rules** — a hole behaves like the board edge. `isInBounds` is false for
+  holes, so `neighborsOf` skips them: a hole never gives a liberty, and groups
+  next to a hole have fewer liberties. Playing on one fails with
+  `INTERSECTION_BLOCKED` (checked before `OUT_OF_BOUNDS`). WORM and KNIGHTS_EYE
+  targets get the same code. `isWithinGrid` is the raw grid check that still
+  counts holes.
+- **Scoring** — holes are never territory and never count for any player.
+  `Scorer.territoryRegions` skips them, and empty regions on either side of a
+  hole are flood-filled separately.
+- **Ko / equality** — holes never change during a game, so they are left out of
+  the Zobrist superko hash. `Board ==` and `hashCode` include them through a
+  precomputed, order-independent `_holesHash`.
+- **Wire / saves** — the board JSON carries `holes` as `"x,y"` strings (omitted
+  when empty). `GameState.fromJson` and `SaveRestore` reject more than 32 holes,
+  holes outside the grid, and stones on a hole.
+- **Rendering** — `BoardPainter` draws each courtyard around
+  `Board.courtyardCentersFor(board)`. The ambient board effects
+  (`noir_bum_routing.dart`, `board_environment_events.dart`) route around holes.
+
+### 2.3.2 Time-based effects (PSYCHE)
+
+Most `ActiveEffect`s count down in turns (`turnsRemaining`, decremented by
+`AttackSystem.tickEffectsForPlayer`). PSYCHE is the exception: it expires on
+real elapsed time.
+
+- **Cast** — `PSYCHE.sh` (10 subnets) adds one effect to every opponent (never
+  the caster) with `expiresAt = now + AttackCard.psycheDuration` (25 s, UTC).
+  Casting again replaces the old window with a fresh 25 s. It bypasses PATCH.
+- **Never ticks on turns** — `tickEffectsForPlayer` keeps PSYCHE effects (like
+  KNIGHTS_EYE) and drops an effect only once `isExpiredAt(now)` is true, no
+  matter how many turns pass.
+- **Effect** — while a player has PSYCHE, `RoomTurnController` gives their turns
+  `psycheTurnTimeout` (5 s) instead of `turnTimeout` (15 s). This applies to
+  the Wired server and the LAN host. When the 5 s run out, the turn is
+  auto-resolved.
+- **Expiry** — expired effects are removed by
+  `GameEngine.pruneExpiredEffects(state, now:)`. It returns `null` when nothing
+  expired; otherwise an `ActionSuccess` (log `>> PSYCHE_EXPIRED`) that bumps
+  `sequenceId`, so clients accept the new snapshot. `RoomTurnController` arms a
+  timer for `psycheExpiresAt()` and broadcasts the pruned state. Solo mode does
+  the same in `local_game_provider.dart`.
+- **Wire** — `ActiveEffect.toJson` sends `expiresAt` as UTC epoch milliseconds.
+  The HUD countdown in `game_layout.dart` reads it, falling back to a local
+  25 s estimate if it is missing.
+- **Determinism** — engine methods that read time take an optional `now`
+  (default: `DateTime.now()`); tests pass a fixed `now` to stay deterministic.
 
 ### 2.4 The engine classes
 
 ```
-GoRules         — pure Go: findGroup, libertiesOf, applyCapturesAfterPlacement, validatePlacement.
+GoRules         — pure Go: findGroup, libertiesOf, hasLiberty, tryPlace (single-pass
+                  place + capture + suicide + superko → PlacementResult record), validatePlacement.
 Scorer          — area scoring (Chinese rules): areaScore, territoryRegions, subnetsForPlacement.
-AttackSystem    — validateAttack, applyAttack, tickEffectsForPlayer.
-GameEngine      — the public API: placeStone, pass, endAttackPhase, launchAttack, skipDdosVictim.
+AttackSystem    — validateAttack, applyAttack, tickEffectsForPlayer, pruneExpiredEffects.
+GameEngine      — the public API: placeStone, pass, endAttackPhase, launchAttack,
+                  autoResolveHijackedPlacement, pruneExpiredEffects, forfeitToScoring.
 BotPlayer       — pickMove, pickAttack (beginner, intermediate, advanced). Pure static functions; caller supplies Random.
+RoomTurnController — transport-agnostic multiplayer turn driver shared by the Wired
+                  server's GameRoom and the app's LanHostService: turn timeouts
+                  (15 s, 5 s under Psyche), psyche expiry, disconnect/eliminate
+                  bookkeeping and last-entity-standing forfeit. Owns timers only;
+                  every mutation still goes through GameEngine.
 ```
 
 **`GameEngine` is the only entry point for mutations.** You never call
@@ -99,7 +171,7 @@ class ActionSuccess extends ActionResult {
   final String? logMessage;   // e.g. "CAPTURED 3 stones"
 }
 class ActionFailure extends ActionResult {
-  final String reason;        // e.g. "SUICIDE_MOVE"
+  final String reason;        // stable UPPER_SNAKE_CASE, e.g. "SUICIDE_NOT_ALLOWED"
 }
 ```
 
@@ -156,17 +228,20 @@ correct — it just replaces whatever it had.
 ### 3.1 Layers
 
 ```
-bin/server.dart         ← Entry point. Shelf HTTP + CORS. Mounts WS handler.
+bin/server.dart         ← Entry point. Env config, signal handling, serve().
+lib/src/server_app.dart ← buildServerHandler(): middleware pipeline + routes (/ws, /rooms,
+                          /stats, /health). Used by bin/server.dart and in-process tests.
+lib/src/server_support.dart ← serverLog, per-boot secrets, ephemeral IP hashing.
 lib/src/ws_handler.dart ← Upgrades HTTP → WebSocket. Global & per-IP connection/room
                           caps, ephemeral IP hashing (zero raw IP logging), rate-limiting,
                           64 KB size guard, UUID validation, chat filtering. Routes to GameRoom.
 lib/src/chat_filter.dart← Lightweight word-boundary UGC filter for Wired chat & display names.
 lib/src/room_manager.dart← HashMap<roomId, GameRoom>. Creates, looks up, and
-                           reaps rooms. Enforces global (`50`) and per-IP (`5`) room caps.
-lib/src/game_room.dart  ← One room. Holds the GameState. Fans out broadcasts.
-                           Calls GameEngine on each client action. Gates startGame &
-                           validated restoreGame on host identity.
-lib/src/discovery_service.dart ← UDP beacon for LAN auto-discovery.
+                           reaps rooms (empty rooms immediately, idle rooms via a
+                           periodic sweep). Enforces global (`50`) and per-IP (`5`) room caps.
+lib/src/game_room.dart  ← One room. Fans out broadcasts. Drives turns through a
+                           RoomTurnController and calls GameEngine on each client
+                           action. Gates startGame & validated restoreGame on host identity.
 ```
 
 ### 3.2 The server's job in one sentence
@@ -193,7 +268,7 @@ Client ──GameMessage──► ws_handler ──route──► GameRoom
 5. **Server-verified identity & host gating** — the server ignores the `playerId` field in action messages and uses the `connectedPlayerId` stored at `joinRoom` time. Both `startGame` and `restoreGame` require verified host identity (`NOT_HOST`), and `restoreGame` validates board size (`9..19`), player count (`2..4`), playable phase, and resource/effect bounds (`INVALID_RESTORE_STATE`).
 6. **Single-room enforcement** — a WebSocket session may only call `joinRoom` once (`ALREADY_CONNECTED`).
 
-Additionally, the HTTP pipeline (`bin/server.dart`) applies three middleware layers
+Additionally, the HTTP pipeline (`buildServerHandler` in `lib/src/server_app.dart`) applies three middleware layers
 before any request reaches the router:
 
 - **CORS** — `Access-Control-Allow-Origin: *` (public game server; auth is at application layer).
@@ -243,26 +318,67 @@ Game progresses (handleAction loop)
 
 Player disconnects mid-game
     └─► GameRoom.removePlayer
-           ├─► opens 30-second reconnect window (_reconnectTimers)
+           ├─► opens the 45 s reconnect window (_reconnectTimers)
+           ├─► RoomTurnController.markDisconnected → offlineUntil[id] published
            ├─► broadcasts playerLeft (temporary)
-           └─► on reconnect within 30 s:
+           └─► on reconnect within 45 s:
                    addPlayer detects _disconnectedPlayerIds hit
+                   → markReconnected (offline marker cleared, broadcast)
                    → sends full gameStateUpdate (RECONNECTED)
-                   → broadcasts playerJoined
                on timer expiry:
-                   slot is permanently removed → isEmpty → onEmpty()
+                   RoomTurnController.markEliminated (see §3.4.1)
+                   → playerLeft(reason: TIMED_OUT); isEmpty → onEmpty()
 
 Last player disconnects AND all reconnect windows expire
     └─► onEmpty() → RoomManager._reap(roomId)  (garbage collect)
 ```
 
-Rooms are also reaped after 2 hours of inactivity regardless of player count.
+### 3.4.1 Dropped players: grace, purge, forfeit
+
+The same rules apply to the Wired server and the LAN host, because both
+delegate to `RoomTurnController` (`go_engine`):
+
+1. **Grace (45 s, `RoomTurnController.defaultReconnectGrace`).** The player
+   keeps their slot, stones, subnets and normal turn clock.
+   `GameEngine.markPlayerOffline` stores the deadline in
+   `GameState.offlineUntil`. Clients flicker that player's stones with
+   scanlines and show `SIGNAL LOST m:ss` in the HUD. Client auto-retries
+   (3, 6, 9, 9, 9 s) finish at 36 s, inside the window.
+2. **Reconnect in time.** `GameEngine.markPlayerOnline` clears the marker.
+   Nothing else changes.
+3. **Grace expires, 2 players.** The match is forfeited to scoring
+   (`LAST_ENTITY_STANDING`) and the final board is kept as it was.
+4. **Grace expires, 3–4 players.** `GameEngine.eliminatePlayer` purges the
+   player: every stone of their colour is removed (no capture credit), their
+   subnets and PATCH shields go to zero (deleted, not shared), effects
+   targeting them (including their KNIGHTS_EYE traps) are dropped, and any
+   MITM hijack involving them is cancelled; an in-progress hijack returns the
+   turn to its victim. Debuffs they cast on others stay. The game goes on;
+   their turns are auto-skipped. Clients see the colour enter
+   `eliminatedPlayerIds` and dissolve its stones into a pixel stream
+   (`StonePixelStreamController`); in power-save they simply vanish.
+
+Presence updates are published without restarting the active player's turn
+clock. Each one is a real `ActionSuccess`, so `sequenceId` increases and
+clients never drop it as stale.
+
+Rooms are also reaped after 2 hours of inactivity regardless of player count:
+`RoomManager` runs `sweepIdleRooms()` every 5 minutes, which calls
+`GameRoom.close()` (disposes the turn controller and closes every socket) on any
+room whose `lastActivityAt` is older than the idle timeout. `RoomManager.dispose()`
+stops the sweep on SIGTERM.
+
+Turn timeouts are handled by the shared `RoomTurnController`: an expired turn
+passes (or, during a hijack, auto-resolves the hijacked placement). When at most
+one non-eliminated player remains, the game is forfeited to scoring.
 
 ### 3.5 Reconnection — WebSocket mode
 
 When a client's WebSocket drops, `WiredServerService` automatically retries the
 full `connect()` call (including `joinRoom`) up to **5 times** with linear
-backoff: 3 s, 6 s, 9 s, 12 s, 15 s.
+backoff capped at 9 s: 3 s, 6 s, 9 s, 9 s, 9 s. The full flow (client retry
+loop and the server's 45 s slot grace window) is in §5.2 → Reconnection and
+§3.4.1.
 
 ### 3.6 Wired connection state machine
 
@@ -282,23 +398,10 @@ User taps Host / Join
 This ensures the user always sees feedback from the first tap, even during a
 Render.com cold-start that can take 10–30 seconds.
 
-```
-WS drops (onDone / onError)
-  └─► _scheduleReconnect()
-        ├─► attempt 1 → wait 3 s → connect() → send joinRoom
-        ├─► attempt 2 → wait 6 s → connect() → send joinRoom
-        ├─► attempt 3 → wait 9 s → connect() → send joinRoom
-        └─► all failed → emit SERVER_DISCONNECTED on errorStream
-```
+Reconnect details (backoff schedule and the server-side 45 s grace window) are
+in §3.5, §3.4.1 and §5.2 → Reconnection.
 
-On the server, `GameRoom` holds the player slot open for **30 seconds** after
-the WebSocket closes (`_reconnectTimers`). `addPlayer` detects the returning
-UUID in `_disconnectedPlayerIds` and immediately syncs the full
-`gameStateUpdate` with `log: 'RECONNECTED'`. If 30 seconds elapse before
-reconnection the slot is permanently removed and `isEmpty` triggers room
-reaping.
-
-Key files: `app/lib/services/game_sync_service.dart`, `server/lib/src/game_room.dart`.
+Key files: `app/lib/services/wired_server_service.dart`, `server/lib/src/game_room.dart`.
 
 ---
 
@@ -429,6 +532,18 @@ Each player's stones are rendered with a distinct `_SignalIdentity`
 vector symbols drawn on the stone surface, making players distinguishable
 without relying on colour alone.
 
+Behind the board, `MengerSpongeBackdrop` (`menger_goban.frag`) raymarches a
+cathedral-scale Menger sponge whose faces tile 9×9 goban copies across three
+fractal scales (`cell = 36`, `12`, `4`). `FractalTimelineController`
+(`fractal_timeline.dart`) maintains a local 64-snapshot rolling RGBA texture
+seeded by a background beginner-bot self-play isolate and updated whenever
+`BoardWidget` observes a new board snapshot. Each fractal copy evaluates an
+integrated distance-dilated clock (`rate = exp(-dist / L)` ramped smoothly from
+synchronous lockstep over ~42 s), rendering animated stone placements/captures
+on levels 0–2 and collapsing deeper levels (`>= 3`) into a dithered occupancy
+grain. In `PerformanceMode.powerSave` / `staticAtmosphere`, drift freezes onto
+the latest snapshot with zero active tickers.
+
 ---
 
 ## 5. LAN Mode in Detail
@@ -449,8 +564,10 @@ The scanner discards any beacon whose tag doesn't match before parsing any
 fields. (Replay attacks are harmless — the TCP connection always goes to
 the actual UDP sender address, not to an address in the payload.)
 
-**TCP buffer guard:** each client connection buffers incoming bytes in a
-`StringBuffer` until a newline terminates a message. The buffer is capped at
+**TCP buffer guard:** host and client both frame the TCP stream with
+`LanLineFramer` (`app/lib/services/lan_line_framer.dart`), which splits on the
+raw `\n` byte *before* UTF-8 decoding (so multi-byte characters split across
+packets are never corrupted). A pending line is capped at
 `_kMaxLanMessageBytes = 65 536` bytes (64 KB). If a peer sends a frameless stream
 beyond this limit the socket is destroyed immediately, preventing memory
 exhaustion on the host device.
@@ -461,14 +578,16 @@ Host device                         Client device
 LanHostService
   .startServer()
     │ binds TCP socket
-    │ starts UDP beacon (port 8081)
-    └─► LanDiscoveryService
-          broadcasts "GOHACKME_DISCOVER"
-                                    LanDiscoveryService (scan)
-                                      receives "GOHACKME_SERVER:<port>"
+    └─► LanBeaconBroadcaster (every 2 s)
+          UDP broadcast → 255.255.255.255:7778
+          "GOHACKME_LAN:<roomCode|tcpPort|host|
+           size|max|current|inProgress>|<hmac>"
+                                    scanForLanRooms() (binds :7778, 3 s)
+                                      verifies HMAC tag, builds LanRoom
+                                      (host address = UDP sender)
                                     ↓
                                     LanClientService.connect()
-                                      TCP connect to host
+                                      TCP connect to sender:tcpPort
                                       send joinRoom message
 
 Host receives joinRoom
@@ -479,19 +598,24 @@ All connected devices receive GameState via stateStream
 ```
 
 On the host device, `LanHostService.sendAction()` bypasses TCP entirely —
-it runs `GameEngine` locally and broadcasts the result. On client devices,
+it runs `GameEngine` locally and broadcasts the result. Turn timeouts,
+disconnect grace and forfeit use the same `RoomTurnController` as the Wired
+server, so LAN and Wired games follow identical turn rules (an expired turn
+passes; a disconnected player keeps their normal turn clock during the grace
+window). On client devices,
 `LanClientService.sendAction()` writes a JSON line over the TCP socket.
 `LanGameNotifier` does not know or care which one it has.
 
 ### 5.1.1 LAN reconnection
 
 If a client's TCP connection drops mid-game, `LanClientService` retries
-`connect()` automatically up to **3 times** (3 s / 6 s / 9 s backoff). The
-host keeps the player's game slot open for **30 seconds** via
-`_reconnectTimers`. On reconnect the host's `_handleJoin` detects the
-returning UUID in `_disconnectedPlayers`, cancels the timer, and sends a
-full `gameStateUpdate(log: 'RECONNECTED')`. After 30 s the slot closes
-permanently and subnets are redistributed.
+`connect()` automatically up to **5 times** (3 s / 6 s / 9 s / 9 s / 9 s
+backoff, done by 36 s). The host keeps the player's game slot open for
+**45 seconds** via `_reconnectTimers`. On reconnect the host's `_handleJoin`
+detects the returning UUID in `_disconnectedPlayers`, cancels the timer, and
+sends a full `gameStateUpdate(log: 'RECONNECTED')`. When the grace expires the
+shared `RoomTurnController` forfeits or purges exactly as on the Wired server
+(§3.4.1).
 
 Pre-game disconnects (lobby) remove the player immediately — no grace window.
 
@@ -615,7 +739,7 @@ sendAction(GameMessage) → serialise to JSON → send over WebSocket
 
 static fetchOpenRooms() → GET /rooms → List<WiredRoomInfo>
 
-Auto-reconnect: up to 5 attempts, linear backoff (3 s, 6 s, 9 s, 12 s, 15 s)
+Auto-reconnect: up to 5 attempts, backoff capped at 9 s (3 s, 6 s, 9 s, 9 s, 9 s)
 ```
 
 ### Reconnection
@@ -629,14 +753,14 @@ WS closes (onDone / onError)
         attempt 1 → wait  3 s → connect() → send joinRoom
         attempt 2 → wait  6 s → connect() → send joinRoom
         attempt 3 → wait  9 s → connect() → send joinRoom
-        attempt 4 → wait 12 s → connect() → send joinRoom
-        attempt 5 → wait 15 s → connect() → send joinRoom
+        attempt 4 → wait  9 s → connect() → send joinRoom
+        attempt 5 → wait  9 s → connect() → send joinRoom   (36 s total)
         all failed → emit SERVER_DISCONNECTED on errorStream
 ```
 
-On the server, `GameRoom` holds each player slot open for **30 seconds**
+On the server, `GameRoom` holds each player slot open for **45 seconds**
 after their WebSocket closes (`_reconnectTimers`). When the player reconnects
-within 30 s, `addPlayer` detects the returning UUID in `_disconnectedPlayerIds`,
+within 45 s, `addPlayer` detects the returning UUID in `_disconnectedPlayerIds`,
 cancels the timer, and immediately sends a full `gameStateUpdate(log: 'RECONNECTED')`.
 
 ### LAN mode vs Wired mode
@@ -679,7 +803,8 @@ GameEngine.placeStone(…)
 GameEngine.pass(…)
 GameEngine.launchAttack(…)
 GameEngine.endAttackPhase(…)
-GameEngine.skipDdosVictim(…)
+GameEngine.autoResolveHijackedPlacement(…)
+GameEngine.forfeitToScoring(…)
 ```
 
 Never write game rules inline in a provider or widget. Always call the engine.
@@ -741,6 +866,9 @@ app/lib/
   main.dart                          Entry point. ProviderScope + UiScale setup.
   core/
     config/app_config.dart           Compile-time config (WIRED_SERVER_URL via --dart-define).
+    graphics/
+      fractal_timeline.dart          64-snapshot ring buffer + background bot self-play seeding.
+      menger_sponge_backdrop.dart    Cathedral Menger-Goban shader loader & time-dilated uniforms.
     router/app_router.dart           All GoRouter routes and the Routes constants.
     theme/
       cyberpunk_colors.dart          All colour constants (CyberpunkColors.cyan etc.).
@@ -748,36 +876,47 @@ app/lib/
       ui_scale.dart                  UiScale InheritedWidget + context.s() extension.
     widgets/
       glitch_overlay.dart            CRT scanline + glitch burst animation wrapper.
+      display_preset_dialog.dart     In-game display-preset picker (XP skin); per-preset tweaks persist.
   features/
     auth/
       providers/auth_provider.dart   UUID + display name. Loaded from SharedPreferences.
       screens/auth_screen.dart       Name entry screen shown on first launch.
     lobby/
       screens/lobby_screen.dart      Mode selector (solo / LAN / Wired).
-      screens/navi_terminal_screen.dart  Lore/help terminal (NAVI).
+      screens/navi_terminal_screen.dart  Lore/help terminal (NAVI); `demo` opens the tutorial.
+    demo/
+      demo_lessons.dart              Pure tutorial script: Go basics, then every attack by cost.
+      demo_controller.dart           Riverpod notifier; all moves/attacks resolved by GameEngine.
+      demo_progress_store.dart       On-device `demo_seen_v1` flag (first-run auto-open).
+      demo_screen.dart / demo_panel.dart  Sandbox board + NAVI narration panel (/demo route).
     board/
       providers/
-        game_provider.dart           Online (WebSocket) game state + log.
         lan_game_provider.dart       LAN game state (unified host+client).
         wired_game_provider.dart     Wired internet game state (host or client).
         local_game_provider.dart     Solo vs bot game state + log.
       screens/
-        game_screen.dart             Online game screen.
         lan_game_screen.dart         LAN game screen.
         wired_game_screen.dart       Wired game screen (lobby browser, host panel,
-                                     guest wait, playing, game over).
+                                     guest wait, playing, game over). Panels live in
+                                     part files under wired_game_screen/.
         local_game_screen.dart       Solo game screen.
         lan_join_screen.dart         LAN discovery scan + room list.
       widgets/
         board_widget.dart            GestureDetector wrapper; owns camera state.
-        board_painter.dart           CustomPainter; 3D projection math.
+        board_painter.dart           CustomPainter; 3D projection math. Geometry and
+                                     node/stone drawing live in board_painter/ parts.
         game_layout.dart             Full game UI (board + HUD + attack picker).
+                                     Section builders live in game_layout/ parts.
+        game_end_stinger.dart        Plays the win/loss stinger when a game-over
+                                     panel replaces GameLayout.
   services/
     i_game_transport.dart            Transport interface (IGameTransport).
-    lan_client_service.dart          TCP client implementation of IGameTransport.
-    lan_host_service.dart            TCP server implementation of IGameTransport.
+    lan_client_service.dart          TCP client implementation of IGameTransport
+                                     (conditional export: _io / _web).
+    lan_host_service.dart            TCP server implementation of IGameTransport
+                                     (conditional export: _io / _web).
+    lan_line_framer.dart             Byte-level newline framing with a size cap.
     lan_discovery_service.dart       UDP beacon broadcaster + scanner.
-    game_sync_service.dart           WebSocket client for online mode.
     wired_server_service.dart        WebSocket client for Wired internet mode.
                                      Also provides static fetchOpenRooms().
 
@@ -795,7 +934,11 @@ packages/go_engine/lib/
     scorer.dart                      Area scoring + subnet bonus.
     attack_system.dart               Attack validation + effect application.
     game_engine.dart                 Public API. ActionResult sealed type.
-    bot_player.dart                  Local AI (beginner + intermediate).
+    game_event.dart                  Typed engine events for UI/audio.
+    save_restore.dart                Versioned save serialisation + validation.
+    bot_player.dart                  Local AI (beginner, intermediate, advanced).
+  src/room/
+    room_turn_controller.dart        Shared multiplayer turn driver (server + LAN host).
   src/messages/
     game_message.dart                Wire protocol. Shared by app and server.
                                      MessageType includes: joinRoom, placeStone, pass,
@@ -803,15 +946,20 @@ packages/go_engine/lib/
                                      gameStateUpdate, playerJoined, playerLeft, error.
 
 server/lib/src/
+  server_app.dart                    buildServerHandler(): middleware + routes.
+  server_support.dart                serverLog, per-boot secrets, IP hashing.
+  http_middleware.dart               Security headers + per-IP HTTP rate limit.
+  geo_service.dart                   Proxy-aware client IP extraction.
+  chat_filter.dart                   UGC filter for chat + display names.
   ws_handler.dart                    WebSocket upgrade. 6 security guards (connection cap,
                                      size, rate limit, UUID format, server-verified identity,
                                      single-room enforcement). Routes to GameRoom.
   game_room.dart                     One room. GameState. Fan-out broadcasts.
-                                     Host-only forceStart(); 30 s reconnect grace window.
-  room_manager.dart                  Room lifecycle (create, reap, cap).
+                                     Host-only forceStart(); 45 s reconnect grace window.
+  room_manager.dart                  Room lifecycle (create, reap, idle sweep, cap).
                                      openRooms getter for GET /rooms.
 server/bin/
-  server.dart                        Entry point. Mounts WS handler + GET /rooms + CORS.
+  server.dart                        Entry point. Env config + serve(buildServerHandler(…)).
 
 Dockerfile                           Repo root. Two-stage AOT build for Render.com.
 ```

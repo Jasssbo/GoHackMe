@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../graphics/graphics_settings_provider.dart';
+import '../lifecycle/app_lifecycle_provider.dart';
 import '../performance/performance_provider.dart';
 import '../theme/cyberpunk_colors.dart';
 
@@ -12,9 +14,11 @@ import '../theme/cyberpunk_colors.dart';
 /// Wraps [child] in a persistent CRT scanline layer and fires periodic
 /// glitch-strip bursts (chromatic-aberration-style displaced bars).
 ///
-/// Respects [performanceModeProvider]: when [PerformanceMode.powerSave] is
-/// active, ambient periodic glitch bursts are paused so the GPU can idle at
-/// 0 FPS. All decorative overlay layers are wrapped in [ExcludeSemantics].
+/// Respects [performanceModeProvider] and [appLifecycleProvider]: in
+/// [PerformanceMode.powerSave], or while the app is not
+/// [AppLifecycleState.resumed], ambient glitch timers and animations are
+/// stopped so the GPU can idle at 0 FPS. All decorative overlay layers are
+/// wrapped in [ExcludeSemantics].
 ///
 /// Optionally accepts a [burstSignal] — increment its value to trigger an
 /// immediate high-intensity burst (e.g. on attack).
@@ -62,10 +66,27 @@ class _GlitchOverlayState extends ConsumerState<GlitchOverlay>
     }
   }
 
+  bool get _canGlitch =>
+      ref.read(performanceModeProvider) == PerformanceMode.high &&
+      ref.read(graphicsSettingsProvider).showGlitch &&
+      ref.read(appLifecycleProvider) == AppLifecycleState.resumed;
+
+  /// Stops all glitch activity when [_canGlitch] turns false, and restarts
+  /// the ambient schedule when it turns true again.
+  void _syncAmbient() {
+    if (!mounted) return;
+    if (_canGlitch) {
+      if (_ambientTimer?.isActive != true && !_ctrl.isAnimating) _schedule();
+      return;
+    }
+    _ambientTimer?.cancel();
+    _ctrl.stop();
+    if (_strips.isNotEmpty) setState(() => _strips = const []);
+  }
+
   /// Fires when the user launches an attack — an intense immediate burst.
   void _onAttackBurst() {
-    if (!mounted) return;
-    if (ref.read(performanceModeProvider) == PerformanceMode.powerSave) {
+    if (!mounted || !_canGlitch) {
       return;
     }
     setState(() {
@@ -85,25 +106,23 @@ class _GlitchOverlayState extends ConsumerState<GlitchOverlay>
 
   void _schedule() {
     _ambientTimer?.cancel();
-    if (!mounted) return;
-    if (ref.read(performanceModeProvider) == PerformanceMode.powerSave) {
+    if (!mounted || !_canGlitch) {
       return;
     }
-    final ms = 1400 + _rng.nextInt(4500);
+    final ms = 15000 + _rng.nextInt(18000);
     _ambientTimer = Timer(Duration(milliseconds: ms), () {
-      if (!mounted) return;
-      if (ref.read(performanceModeProvider) == PerformanceMode.powerSave) {
+      if (!mounted || !_canGlitch) {
         return;
       }
       setState(() {
-        _strips = List.generate(2 + _rng.nextInt(4), (_) {
+        _strips = List.generate(1 + _rng.nextInt(2), (_) {
           final isCyan = _rng.nextBool();
           return _Strip(
             y: _rng.nextDouble(),
             h: 0.004 + _rng.nextDouble() * 0.018,
-            dx: (_rng.nextDouble() - 0.5) * 28,
+            dx: (_rng.nextDouble() - 0.5) * 20,
             color: isCyan ? CyberpunkColors.cyan : CyberpunkColors.amber,
-            alpha: 0.07 + _rng.nextDouble() * 0.16,
+            alpha: 0.05 + _rng.nextDouble() * 0.11,
           );
         });
       });
@@ -122,34 +141,34 @@ class _GlitchOverlayState extends ConsumerState<GlitchOverlay>
   @override
   Widget build(BuildContext context) {
     final perfMode = ref.watch(performanceModeProvider);
-    ref.listen<PerformanceMode>(performanceModeProvider, (prev, next) {
-      if (next == PerformanceMode.powerSave) {
-        _ambientTimer?.cancel();
-        _ctrl.stop();
-        if (_strips.isNotEmpty) setState(() => _strips = const []);
-      } else if (prev == PerformanceMode.powerSave &&
-          next == PerformanceMode.high) {
-        _schedule();
-      }
-    });
+    final graphics = ref.watch(graphicsSettingsProvider);
+    ref.listen<PerformanceMode>(
+        performanceModeProvider, (_, __) => _syncAmbient());
+    ref.listen<bool>(graphicsSettingsProvider.select((g) => g.showGlitch),
+        (_, __) => _syncAmbient());
+    ref.listen<AppLifecycleState>(
+        appLifecycleProvider, (_, __) => _syncAmbient());
 
     return Stack(
       fit: StackFit.passthrough,
       children: [
         widget.child,
-        // ── Always-on: scanlines (decorative, excluded from semantics) ───
-        const ExcludeSemantics(
-          child: IgnorePointer(
-            child: RepaintBoundary(
-              child: CustomPaint(
-                size: Size.infinite,
-                painter: _ScanlinePainter(),
+        // ── Optional: scanlines (decorative, excluded from semantics) ───
+        if (graphics.showScanlines)
+          const ExcludeSemantics(
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  size: Size.infinite,
+                  painter: _ScanlinePainter(),
+                ),
               ),
             ),
           ),
-        ),
-        // ── Timed: glitch strips (disabled in powerSave for 0-FPS idle) ──
-        if (perfMode == PerformanceMode.high && _strips.isNotEmpty)
+        // ── Timed: glitch strips (disabled in powerSave or when glitch off) ──
+        if (perfMode == PerformanceMode.high &&
+            graphics.showGlitch &&
+            _strips.isNotEmpty)
           ExcludeSemantics(
             child: IgnorePointer(
               child: AnimatedBuilder(

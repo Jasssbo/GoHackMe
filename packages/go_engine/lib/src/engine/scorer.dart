@@ -22,16 +22,33 @@ class Scorer {
     final scores = <StoneColor, int>{for (final c in StoneColor.values) c: 0};
 
     // Count live stones
-    for (final entry in board.stones.entries) {
-      scores[entry.value] = scores[entry.value]! + 1;
+    for (final color in board.stones.values) {
+      scores[color] = scores[color]! + 1;
     }
 
     // Count controlled empty intersections
+    for (final owner in territoryRegions(board).values) {
+      scores[owner] = scores[owner]! + 1;
+    }
+
+    return scores;
+  }
+
+  // ── Territory regions (for scoring overlay) ──────────────────────────────
+
+  /// Returns a map of empty [Position]s → controlling [StoneColor] for every
+  /// empty intersection that is surrounded by exactly one player's stones.
+  ///
+  /// Positions touched by more than one player (contested) are omitted.
+  /// Drives both [areaScore] and the board's scoring-phase territory overlay.
+  static Map<Position, StoneColor> territoryRegions(Board board) {
+    final result  = <Position, StoneColor>{};
     final counted = <Position>{};
+
     for (int y = 0; y < board.size; y++) {
       for (int x = 0; x < board.size; x++) {
         final pos = Position(x, y);
-        if (board.at(pos) != null) continue;
+        if (board.isHole(pos) || board.at(pos) != null) continue;
         if (counted.contains(pos)) continue;
 
         // Flood-fill the empty region
@@ -50,45 +67,8 @@ class Scorer {
         // If exactly one colour borders the region, it controls the territory
         if (borderColors.length == 1) {
           final owner = borderColors.first;
-          scores[owner] = scores[owner]! + region.length;
-        }
-      }
-    }
-
-    return scores;
-  }
-
-  // ── Territory regions (for scoring overlay) ──────────────────────────────
-
-  /// Returns a map of empty [Position]s → controlling [StoneColor] for every
-  /// empty intersection that is surrounded by exactly one player's stones.
-  ///
-  /// Positions touched by more than one player (contested) are omitted.
-  /// Use this to drive the board's scoring-phase territory overlay.
-  static Map<Position, StoneColor> territoryRegions(Board board) {
-    final result  = <Position, StoneColor>{};
-    final counted = <Position>{};
-
-    for (int y = 0; y < board.size; y++) {
-      for (int x = 0; x < board.size; x++) {
-        final pos = Position(x, y);
-        if (board.at(pos) != null) continue;
-        if (counted.contains(pos)) continue;
-
-        final region = _floodFillEmpty(board, pos);
-        counted.addAll(region);
-
-        final borderColors = <StoneColor>{};
-        for (final emptyPos in region) {
-          for (final neighbor in board.neighborsOf(emptyPos)) {
-            final stone = board.at(neighbor);
-            if (stone != null) borderColors.add(stone);
-          }
-        }
-
-        if (borderColors.length == 1) {
           for (final p in region) {
-            result[p] = borderColors.first;
+            result[p] = owner;
           }
         }
       }
@@ -157,28 +137,4 @@ class Scorer {
 
     return stars.contains(pos.x) && stars.contains(pos.y);
   }
-}
-
-/// Final score entry for a single player.
-class PlayerScore {
-  final String playerId;
-  final StoneColor color;
-  final int areaScore;
-  final int totalSubnetsEarned;
-  final int capturesTotal;
-
-  const PlayerScore({
-    required this.playerId,
-    required this.color,
-    required this.areaScore,
-    required this.totalSubnetsEarned,
-    required this.capturesTotal,
-  });
-
-  /// Combined ranking score (area + subnet economy performance).
-  int get rankScore => areaScore + (totalSubnetsEarned ~/ 3);
-
-  @override
-  String toString() =>
-      'PlayerScore($playerId: area=$areaScore subnets=$totalSubnetsEarned)';
 }

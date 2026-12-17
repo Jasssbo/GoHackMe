@@ -1,15 +1,19 @@
 import 'dart:async';
 
+import '../../../core/localization/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_engine/go_engine.dart';
 
+import '../../../core/graphics/graphics_settings_provider.dart';
+import '../../../core/graphics/world_map_config.dart';
 import '../../../core/lifecycle/app_lifecycle_provider.dart';
-import '../../../core/theme/cyberpunk_colors.dart';
+import '../../../core/theme/xp_luna_theme.dart';
 import '../../../services/audio_service.dart';
 import 'board_widget.dart';
 import 'codex/attack_codex_dialog.dart';
+import 'codex/preset_switch_button.dart';
 import 'layout/attack_deck_widget.dart';
 import 'layout/game_status_strip.dart';
 import 'layout/glowing_board_border.dart';
@@ -17,17 +21,20 @@ import 'layout/terminal_hud_widget.dart';
 
 export 'layout/game_status_strip.dart' show GameStatusStrip, AsciiChip;
 
+part 'game_layout/game_layout_sections.dart';
+part 'game_layout/xp_world_menu_strip.dart';
+
 // ── GameLayout ────────────────────────────────────────────────────────────
 
-/// Full game UI: board and HUD/attacks (stacked in portrait, two-column in landscape).
+/// Full Windows XP Luna game window framing the 3D Noir City Go board,
+/// attack deck, codex, and terminal/chat HUD.
 ///
 /// Used by [WiredGameScreen], [LanGameScreen], and [LocalGameScreen].
-/// Provide [logLines] from whichever provider the caller watches.
 class GameLayout extends ConsumerStatefulWidget {
   final GameState state;
   final String localPlayerId;
 
-  /// Short label shown in the top-right chip, e.g. "ROOM:XXXX" or "LOCAL".
+  /// Short label shown in the window frame, e.g. "ROOM:XXXX" or "LOCAL".
   final String statusLabel;
 
   final List<String> logLines;
@@ -70,7 +77,6 @@ class GameLayout extends ConsumerStatefulWidget {
 
   /// When non-null, the client seeds the turn countdown from the server's
   /// authoritative start time rather than always resetting to 15 s.
-  /// This keeps the display correct after reconnects.
   final DateTime? serverTurnStartedAt;
 
   const GameLayout({
@@ -101,9 +107,8 @@ class GameLayout extends ConsumerStatefulWidget {
 }
 
 class _GameLayoutState extends ConsumerState<GameLayout> {
-  /// Non-null while the player has selected a position-based attack
-  /// (worm/honeypot) and needs to tap the board to complete it.
   AttackAction? _pendingPositionAttack;
+  late bool _audioMuted;
 
   // ── Timebomb countdown ────────────────────────────────────────────────────
   Timer? _timebombTimer;
@@ -119,15 +124,15 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
     _timebombSecondsLeft = 5;
     _timebombTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       final lifecycle = ref.read(appLifecycleProvider);
-      if (lifecycle == AppLifecycleState.paused || lifecycle == AppLifecycleState.inactive) {
-        return; // Pause timebomb countdown while app is backgrounded
+      if (lifecycle == AppLifecycleState.paused ||
+          lifecycle == AppLifecycleState.inactive) {
+        return;
       }
       ref.read(audioServiceProvider).playTimebombTick();
       setState(() => _timebombSecondsLeft--);
       if (_timebombSecondsLeft <= 0) {
         t.cancel();
         _timebombTimer = null;
-        // Cancel any pending position-pick and auto-pass.
         _pendingPositionAttack = null;
         widget.onPass?.call();
       }
@@ -139,40 +144,96 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
     _timebombTimer = null;
   }
 
+  // ── PSYCHE global duration countdown (25 s) ───────────────────────────────
+  Timer? _psycheDurationTimer;
+  DateTime? _psycheExpiresAtLocal;
+  int? _psycheSecondsLeft;
+
+  int _computePsycheSecondsLeft() {
+    final exp = _psycheExpiresAtLocal;
+    if (exp == null) return 0;
+    final remainingMs = exp.difference(DateTime.now().toUtc()).inMilliseconds;
+    if (remainingMs <= 0) return 0;
+    return ((remainingMs + 999) ~/ 1000)
+        .clamp(0, AttackCard.psycheDuration.inSeconds);
+  }
+
+  void _syncPsycheDurationTimer() {
+    if (!widget.state.hasActivePsyche()) {
+      _cancelPsycheDurationTimer();
+      return;
+    }
+    final stateExpiry = widget.state.psycheExpiresAt();
+    if (stateExpiry != null) {
+      _psycheExpiresAtLocal = stateExpiry;
+    } else {
+      _psycheExpiresAtLocal ??=
+          DateTime.now().toUtc().add(AttackCard.psycheDuration);
+    }
+    final next = _computePsycheSecondsLeft();
+    _psycheSecondsLeft = next > 0 ? next : null;
+    if (_psycheSecondsLeft == null) {
+      _cancelPsycheDurationTimer();
+      return;
+    }
+    if (_psycheDurationTimer == null || !_psycheDurationTimer!.isActive) {
+      _psycheDurationTimer =
+          Timer.periodic(const Duration(milliseconds: 500), (t) {
+        if (!mounted) {
+          t.cancel();
+          return;
+        }
+        final lifecycle = ref.read(appLifecycleProvider);
+        if (lifecycle == AppLifecycleState.paused ||
+            lifecycle == AppLifecycleState.inactive) {
+          return;
+        }
+        final remaining = _computePsycheSecondsLeft();
+        if (remaining <= 0) {
+          t.cancel();
+          _psycheDurationTimer = null;
+          _psycheExpiresAtLocal = null;
+          _cancelTimebomb();
+          setState(() => _psycheSecondsLeft = null);
+        } else if (remaining != _psycheSecondsLeft) {
+          setState(() => _psycheSecondsLeft = remaining);
+        }
+      });
+    }
+  }
+
+  void _cancelPsycheDurationTimer() {
+    _psycheDurationTimer?.cancel();
+    _psycheDurationTimer = null;
+    _psycheExpiresAtLocal = null;
+    _psycheSecondsLeft = null;
+  }
+
   // ── Turn countdown (15 s) ─────────────────────────────────────────────────
   static const _kTurnSeconds = 15;
   Timer? _turnCountdownTimer;
   int _turnSecondsLeft = _kTurnSeconds;
-  /// Wall-clock reference point for the current turn, used to recompute the
-  /// display value on every tick without accumulating Timer.periodic drift.
   DateTime? _turnStartedAtLocal;
 
-  /// Recomputes the remaining seconds from the wall clock.
-  /// Uses ceiling division so the display reads "1s" until the last millisecond
-  /// instead of jumping to "0s" a full second early.
   int _computeTurnSecondsLeft() {
-    final ref = _turnStartedAtLocal;
-    if (ref == null) return _kTurnSeconds;
-    final elapsedMs = DateTime.now().toUtc().difference(ref).inMilliseconds;
+    final refTime = _turnStartedAtLocal;
+    if (refTime == null) return _kTurnSeconds;
+    final elapsedMs = DateTime.now().toUtc().difference(refTime).inMilliseconds;
     final remainingMs = _kTurnSeconds * 1000 - elapsedMs;
     if (remainingMs <= 0) return 0;
-    // Ceiling integer division: (remainingMs + 999) ~/ 1000
     return ((remainingMs + 999) ~/ 1000).clamp(0, _kTurnSeconds);
   }
 
   void _resetTurnCountdown() {
     _turnCountdownTimer?.cancel();
-    // Use the server's authoritative start time when available; fall back to
-    // now() for local / LAN games that don't supply a clock-sync timestamp.
     _turnStartedAtLocal = widget.serverTurnStartedAt ?? DateTime.now().toUtc();
-    // Compute the first value immediately — no blank frame before the timer fires.
     _turnSecondsLeft = _computeTurnSecondsLeft();
-    // Poll every 500 ms and recompute from the wall clock each tick.
-    // This eliminates Timer.periodic drift AND the 1-second inaccuracy that the
-    // old decrement approach had (inSeconds truncates, so 14.9 s elapsed → 14,
-    // showing 1 s more than reality).
-    _turnCountdownTimer = Timer.periodic(const Duration(milliseconds: 500), (t) {
-      if (!mounted) { t.cancel(); return; }
+    _turnCountdownTimer =
+        Timer.periodic(const Duration(milliseconds: 500), (t) {
+      if (!mounted) {
+        t.cancel();
+        return;
+      }
       final remaining = _computeTurnSecondsLeft();
       if (remaining != _turnSecondsLeft) {
         setState(() => _turnSecondsLeft = remaining);
@@ -191,6 +252,7 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
   @override
   void dispose() {
     _cancelTimebomb();
+    _cancelPsycheDurationTimer();
     _cancelTurnCountdown();
     super.dispose();
   }
@@ -198,91 +260,119 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
   @override
   void initState() {
     super.initState();
+    _audioMuted = ref.read(audioServiceProvider).muted;
     _startTimebombIfNeeded();
+    _syncPsycheDurationTimer();
     _resetTurnCountdown();
+  }
+
+  void _toggleAudioMute() {
+    final audio = ref.read(audioServiceProvider);
+    audio.toggleMute();
+    setState(() => _audioMuted = audio.muted);
+  }
+
+  void _openStartMenu() {
+    final graphics = ref.read(graphicsSettingsProvider);
+    final worldMap = WorldMapRegistry.forStyle(graphics.worldStyle);
+    final localPlayer = widget.state.players.firstWhere(
+      (p) => p.id == widget.localPlayerId,
+      orElse: () => Player(id: widget.localPlayerId, displayName: 'OPERATIVE'),
+    );
+    final isMyTurn = widget.state.currentPlayerId == widget.localPlayerId;
+    final canPass = isMyTurn && widget.state.phase == GamePhase.attack;
+    final isActive = widget.state.phase != GamePhase.scoring;
+
+    XpStartMenuDialog.show(
+      context,
+      playerName: localPlayer.displayName,
+      playerColor: _colorForStone(
+        widget.state.currentPlayerColor(widget.localPlayerId),
+        worldMap,
+      ),
+      worldTitle: graphics.worldStyle.title,
+      presetLabel: graphics.activePresetLabel,
+      boardSize: widget.state.board.size,
+      playerCount: widget.state.players.length,
+      statusLabel: widget.statusLabel,
+      isMuted: _audioMuted,
+      onOpenCodex: () => AttackCodex.showModal(context),
+      onOpenPresets: () => PresetSwitchButton.showModal(context),
+      onToggleMute: _toggleAudioMute,
+      onPass: canPass && widget.onPass != null
+          ? () {
+              ref.read(audioServiceProvider).playPass();
+              widget.onPass!();
+            }
+          : null,
+      onUndo: widget.onUndo,
+      onSave: isActive ? widget.onSave : null,
+      onExit: widget.onExit,
+    );
   }
 
   @override
   void didUpdateWidget(GameLayout oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Cancel pending attack if it's no longer the player's turn.
     if (_pendingPositionAttack != null) {
       final isMyTurn = widget.state.currentPlayerId == widget.localPlayerId;
       if (!isMyTurn || widget.state.phase != GamePhase.attack) {
         setState(() => _pendingPositionAttack = null);
       }
     }
-    // Manage timebomb countdown.
     if (_isUnderTimebomb) {
-      // If the turn just changed to the local player, reset the countdown.
       if (oldWidget.state.currentPlayerId != widget.state.currentPlayerId) {
         _cancelTimebomb();
         _startTimebombIfNeeded();
       } else {
-        _startTimebombIfNeeded(); // idempotent if already running
+        _startTimebombIfNeeded();
       }
     } else {
       _cancelTimebomb();
     }
-    // Reset turn countdown whenever the active player changes, the phase
-    // changes, OR the server sends a fresh start timestamp (e.g. after a
-    // reconnect where the same player is still active).
+    _syncPsycheDurationTimer();
     if (oldWidget.state.currentPlayerId != widget.state.currentPlayerId ||
         oldWidget.state.phase != widget.state.phase ||
         oldWidget.serverTurnStartedAt != widget.serverTurnStartedAt) {
       _resetTurnCountdown();
     }
-    // Sound: turn start (only when the turn flips to the local player).
     if (oldWidget.state.currentPlayerId != widget.state.currentPlayerId &&
         widget.state.currentPlayerId == widget.localPlayerId) {
       ref.read(audioServiceProvider).playTurnStart();
     }
-    // Sound + haptic: capture events.
-    final prevCaptures = oldWidget.state.captureCount.values
-        .fold(0, (s, v) => s + v);
-    final nextCaptures = widget.state.captureCount.values
-        .fold(0, (s, v) => s + v);
+    final prevCaptures =
+        oldWidget.state.captureCount.values.fold(0, (s, v) => s + v);
+    final nextCaptures =
+        widget.state.captureCount.values.fold(0, (s, v) => s + v);
     if (nextCaptures > prevCaptures) {
       HapticFeedback.heavyImpact();
       ref.read(audioServiceProvider).playCapture();
     }
-    // Sound: game finished.
-    if (oldWidget.state.phase != GamePhase.finished &&
-        widget.state.phase == GamePhase.finished) {
-      final myColor =
-          widget.state.currentPlayerColor(widget.localPlayerId);
-      final scores = Scorer.areaScore(widget.state.board);
-      final myScore = scores[myColor] ?? 0;
-      final maxScore =
-          scores.values.isEmpty ? 0 : scores.values.reduce((a, b) => a > b ? a : b);
-      if (myScore >= maxScore) {
-        ref.read(audioServiceProvider).playGameWin();
-      } else {
-        ref.read(audioServiceProvider).playGameOver();
-      }
-    }
+    // Win / game-over stingers are played by `GameEndStinger` around each
+    // screen's game-over panel: this layout is unmounted on that transition.
   }
 
   void _onPickPosition(AttackAction partial) {
     setState(() => _pendingPositionAttack = partial);
   }
 
-  /// Plays the attack-type sound then forwards to the parent callback.
   void _handleAttack(AttackAction action) {
     ref.read(audioServiceProvider).playAttack(action.type);
     widget.onAttack(action);
   }
 
+  void _cancelPendingPositionAttack() =>
+      setState(() => _pendingPositionAttack = null);
+
   void _onBoardTap(Position pos) {
     final pending = _pendingPositionAttack;
     if (pending != null) {
-      // For WORM, derive the target player from whoever owns the tapped stone.
       if (pending.type == AttackType.worm) {
         final stoneColor = widget.state.board.at(pos);
-        if (stoneColor == null) return; // tapped empty cell
+        if (stoneColor == null) return;
         final attackerColor =
             widget.state.currentPlayerColor(pending.attackerPlayerId);
-        if (stoneColor == attackerColor) return; // tapped own stone
+        if (stoneColor == attackerColor) return;
         final owner = widget.state.players.firstWhere(
           (p) => widget.state.currentPlayerColor(p.id) == stoneColor,
           orElse: () => Player(id: '', displayName: ''),
@@ -298,7 +388,6 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
         ));
         return;
       }
-      // For all other position-based attacks (HONEYPOT), use the stored target.
       setState(() => _pendingPositionAttack = null);
       HapticFeedback.lightImpact();
       _handleAttack(AttackAction(
@@ -321,147 +410,81 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
     final isPicking = _pendingPositionAttack != null;
     final size = MediaQuery.sizeOf(context);
     final isLandscape = size.width > size.height * 1.2;
+    final graphics = ref.watch(graphicsSettingsProvider);
+    final windowTitle =
+        '${graphics.worldStyle.title} · ${graphics.activePresetLabel} · ${widget.state.board.size}x${widget.state.board.size} · ${widget.state.players.length}P';
 
     return SafeArea(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          RepaintBoundary(
-            child: GameStatusStrip(
-              state: widget.state,
-              localPlayerId: widget.localPlayerId,
-              onPass: widget.onPass == null
-                  ? null
-                  : () {
-                      ref.read(audioServiceProvider).playPass();
-                      widget.onPass!();
-                    },
-              onSave: widget.onSave,
-              onExit: widget.onExit,
-              onUndo: widget.onUndo,
-              turnSecondsLeft: _turnSecondsLeft,
-            ),
-          ),
-          Expanded(
-            child: isLandscape
-                ? _buildLandscapeBody(isMyTurn, inAttack, isPicking)
-                : _buildPortraitBody(isMyTurn, inAttack, isPicking),
-          ),
-        ],
-      ),
-    );
-  }
-
-  List<Widget> _buildBanners(bool isMyTurn) {
-    final isPicking = _pendingPositionAttack != null;
-    return [
-      if (isPicking)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: CyberpunkColors.amber.withValues(alpha: 0.07),
-            border: Border(
-              bottom: BorderSide(
-                color: CyberpunkColors.amber.withValues(alpha: 0.25),
-                width: 1,
-              ),
-            ),
-          ),
-          child: Row(
-            children: [
-              Text(
-                '>> ${_pendingPositionAttack!.type.name.toUpperCase()}  ·  TAP_TARGET_NODE',
-                style: TextStyle(
-                  color: CyberpunkColors.amber.withValues(alpha: 0.95),
-                  fontSize: 9,
-                  letterSpacing: 1.2,
-                  fontFamily: 'monospace',
-                ),
-              ),
-              const Spacer(),
-              InkWell(
-                onTap: () => setState(() => _pendingPositionAttack = null),
-                child: Text(
-                  '[ABORT]',
-                  style: TextStyle(
-                    color: CyberpunkColors.error,
-                    fontSize: 9,
-                    letterSpacing: 1,
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.bold,
+      child: Container(
+        color: XpLunaColors.desktopBlue,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(3, 3, 3, 2),
+                decoration: BoxDecoration(
+                  color: XpLunaColors.surfaceBeige,
+                  borderRadius: BorderRadius.zero,
+                  border: Border.all(
+                    color: XpLunaColors.windowBorder,
+                    width: 2,
                   ),
                 ),
-              ),
-            ],
-          ),
-        ),
-      if (widget.state.phase == GamePhase.hijackedVictimPlacement && isMyTurn)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: CyberpunkColors.error.withValues(alpha: 0.07),
-            border: Border(
-              left: BorderSide(
-                color: CyberpunkColors.error.withValues(alpha: 0.55),
-                width: 2,
-              ),
-            ),
-          ),
-          child: const Text(
-            '>> BACKDOOR  ·  HIJACK_ACTIVE  ·  TAP TO PLACE ENEMY NODE',
-            style: TextStyle(
-              color: CyberpunkColors.error,
-              fontSize: 9,
-              letterSpacing: 1.2,
-              fontFamily: 'monospace',
-            ),
-          ),
-        ),
-      if (_isUnderTimebomb)
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: CyberpunkColors.error.withValues(alpha: 0.10),
-            border: Border(
-              bottom: BorderSide(
-                color: CyberpunkColors.error.withValues(alpha: 0.55),
-                width: 1,
-              ),
-            ),
-          ),
-          child: Row(
-            children: [
-              Text(
-                '>> PSYCHE  ·  ACT_OR_SKIP',
-                style: TextStyle(
-                  color: CyberpunkColors.error.withValues(alpha: 0.95),
-                  fontSize: 9,
-                  letterSpacing: 1.2,
-                  fontFamily: 'monospace',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    RepaintBoundary(
+                      child: GameStatusStrip(
+                        state: widget.state,
+                        localPlayerId: widget.localPlayerId,
+                        onPass: widget.onPass == null
+                            ? null
+                            : () {
+                                ref.read(audioServiceProvider).playPass();
+                                widget.onPass!();
+                              },
+                        onSave: widget.onSave,
+                        onExit: widget.onExit,
+                        onUndo: widget.onUndo,
+                        turnSecondsLeft: _turnSecondsLeft,
+                        psycheSecondsLeft: _psycheSecondsLeft,
+                      ),
+                    ),
+                    _XpWorldMenuStrip(
+                      showMapPath: size.width >= 600,
+                      onFileTap: _openStartMenu,
+                      onHelpTap: () => AttackCodex.showModal(context),
+                    ),
+                    Expanded(
+                      child: isLandscape
+                          ? _buildLandscapeBody(isMyTurn, inAttack, isPicking)
+                          : _buildPortraitBody(isMyTurn, inAttack, isPicking),
+                    ),
+                  ],
                 ),
               ),
-              const Spacer(),
-              Text(
-                '[$_timebombSecondsLeft]',
-                style: const TextStyle(
-                  color: CyberpunkColors.error,
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                  fontFamily: 'monospace',
-                ),
-              ),
-            ],
-          ),
+            ),
+            XpTaskbar(
+              activeWindowTitle: windowTitle,
+              statusLabel: widget.statusLabel,
+              isMuted: _audioMuted,
+              onToggleMute: _toggleAudioMute,
+              onStartTap: _openStartMenu,
+              onWindowTabTap: () => PresetSwitchButton.showModal(context),
+              turnNumber: widget.state.turnNumber,
+            ),
+          ],
         ),
-    ];
+      ),
+    );
   }
 
   Board? _cachedTerritoryBoard;
   Map<Position, StoneColor>? _cachedTerritoryMap;
 
   Map<Position, StoneColor>? _resolveScoringTerritory() {
-    if (widget.state.phase != GamePhase.scoring &&
-        widget.state.phase != GamePhase.finished) {
+    if (widget.state.phase != GamePhase.scoring) {
       _cachedTerritoryBoard = null;
       _cachedTerritoryMap = null;
       return null;
@@ -473,206 +496,50 @@ class _GameLayoutState extends ConsumerState<GameLayout> {
     return _cachedTerritoryMap;
   }
 
-  Widget _buildBoardWidget(bool isMyTurn) {
-    final myColorEnum = widget.state.currentPlayerColor(widget.localPlayerId);
-    Color turnColor;
-    switch (myColorEnum) {
-      case StoneColor.p1:
-        turnColor = CyberpunkColors.signalP1;
-        break;
-      case StoneColor.p2:
-        turnColor = CyberpunkColors.signalP2;
-        break;
-      case StoneColor.p3:
-        turnColor = CyberpunkColors.signalP3;
-        break;
-      case StoneColor.p4:
-        turnColor = CyberpunkColors.signalP4;
-        break;
-    }
+  Color _colorForStone(StoneColor stone, WorldMapConfig worldMap) {
+    return worldMap.stoneStyle(stone).baseColor;
+  }
 
-    return Center(
-      child: AspectRatio(
-        aspectRatio: 1,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: RepaintBoundary(
-            child: GlowingBoardBorder(
-              isMyTurn: isMyTurn,
-              turnColor: turnColor,
-              child: BoardWidget(
-                board: widget.state.board,
-                boardSize: widget.state.board.size,
-                lastPlaced: widget.lastPlaced,
-                activePlayerColor: widget.state.currentPlayerColor(
-                    widget.state.currentPlayerId),
-                scoringTerritory: _resolveScoringTerritory(),
-                onTap: isMyTurn &&
-                        (widget.state.phase == GamePhase.attack ||
-                            widget.state.phase ==
-                                GamePhase.hijackedVictimPlacement)
-                    ? _onBoardTap
-                    : null,
-              ),
-            ),
+  List<Color> _worldPlayerColors(WorldMapConfig worldMap) => [
+        for (final sc in StoneColor.values) worldMap.stoneStyle(sc).baseColor,
+      ];
+
+  Widget _buildBoardWidget(bool isMyTurn) {
+    final graphics = ref.watch(graphicsSettingsProvider);
+    final worldMap = WorldMapRegistry.forStyle(graphics.worldStyle);
+    final myColorEnum = widget.state.currentPlayerColor(widget.localPlayerId);
+    final turnColor = _colorForStone(myColorEnum, worldMap);
+
+    return Padding(
+      padding: const EdgeInsets.all(5),
+      child: RepaintBoundary(
+        child: GlowingBoardBorder(
+          isMyTurn: isMyTurn,
+          turnColor: turnColor,
+          gameState: widget.state,
+          child: BoardWidget(
+            board: widget.state.board,
+            boardSize: widget.state.board.size,
+            lastPlaced: widget.lastPlaced,
+            activePlayerColor:
+                widget.state.currentPlayerColor(widget.state.currentPlayerId),
+            scoringTerritory: _resolveScoringTerritory(),
+            offlineColors: {
+              for (final id in widget.state.offlineUntil.keys)
+                widget.state.currentPlayerColor(id),
+            },
+            eliminatedColors: {
+              for (final id in widget.state.eliminatedPlayerIds)
+                widget.state.currentPlayerColor(id),
+            },
+            onTap: isMyTurn &&
+                    (widget.state.phase == GamePhase.attack ||
+                        widget.state.phase == GamePhase.hijackedVictimPlacement)
+                ? _onBoardTap
+                : null,
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildAttackPanel(bool inAttack, bool isPicking) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (inAttack && !isPicking) ...[
-          const PanelHeader('// ATTACK_VECTOR'),
-          Expanded(
-            child: SingleChildScrollView(
-              child: AttackDeckWidget(
-                subnets: widget.state.subnetsOf(widget.localPlayerId),
-                players: widget.state.players,
-                localPlayerId: widget.localPlayerId,
-                onAttack: _handleAttack,
-                onPickPosition: _onPickPosition,
-              ),
-            ),
-          ),
-        ] else ...[
-          const PanelHeader('// LAYER_STATUS'),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
-            child: Text(
-              widget.state.phase == GamePhase.attack
-                  ? (widget.state.currentPlayerId == widget.localPlayerId
-                      ? '> YOUR_TURN.exe'
-                      : '> AWAITING_ENTITY_UPLINK')
-                  : '> LAYER::${widget.state.phase.name.toUpperCase()}',
-              style: const TextStyle(
-                color: CyberpunkColors.green,
-                fontSize: 10,
-                letterSpacing: 1,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ),
-          if (widget.state.phase == GamePhase.attack &&
-              widget.state.currentPlayerId != widget.localPlayerId)
-            const Padding(
-              padding: EdgeInsets.fromLTRB(10, 0, 10, 6),
-              child: Text(
-                '> Tip: Access ATTACK_CODEX below to inspect payload specs while waiting.',
-                style: TextStyle(
-                  color: CyberpunkColors.textSecondary,
-                  fontSize: 9,
-                  letterSpacing: 0.5,
-                  fontFamily: 'monospace',
-                ),
-              ),
-            ),
-          const Spacer(),
-        ],
-        const PanelDivider(),
-        const AttackCodex(),
-      ],
-    );
-  }
-
-  Widget _buildTerminalHud({bool fillWidth = false}) {
-    final provider = widget.logLinesProvider;
-    final mutedProvider = widget.chatMutedProvider;
-    if (provider != null) {
-      return Consumer(
-        builder: (context, ref, _) => TerminalHudWidget(
-          state: widget.state,
-          localPlayerId: widget.localPlayerId,
-          logLines: ref.watch(provider),
-          onChatSend: widget.onChatSend,
-          isChatMuted: mutedProvider != null ? ref.watch(mutedProvider) : false,
-          onToggleChatMute: widget.onToggleChatMute,
-          onBlockSender: widget.onBlockSender,
-          onReportSender: widget.onReportSender,
-          fillWidth: fillWidth,
-        ),
-      );
-    }
-    return TerminalHudWidget(
-      state: widget.state,
-      localPlayerId: widget.localPlayerId,
-      logLines: widget.logLines,
-      onChatSend: widget.onChatSend,
-      onToggleChatMute: widget.onToggleChatMute,
-      onBlockSender: widget.onBlockSender,
-      onReportSender: widget.onReportSender,
-      fillWidth: fillWidth,
-    );
-  }
-
-  Widget _buildPortraitBody(bool isMyTurn, bool inAttack, bool isPicking) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ..._buildBanners(isMyTurn),
-        Expanded(flex: 3, child: _buildBoardWidget(isMyTurn)),
-        const PanelDivider(),
-        Expanded(
-          flex: 2,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: RepaintBoundary(
-                  child: _buildAttackPanel(inAttack, isPicking),
-                ),
-              ),
-              Container(width: 1, color: const Color(0xFF0C1814)),
-              RepaintBoundary(
-                child: _buildTerminalHud(),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildLandscapeBody(bool isMyTurn, bool inAttack, bool isPicking) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          flex: 3,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              ..._buildBanners(isMyTurn),
-              Expanded(child: _buildBoardWidget(isMyTurn)),
-            ],
-          ),
-        ),
-        Container(width: 1, color: const Color(0xFF0C1814)),
-        Expanded(
-          flex: 2,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                flex: 3,
-                child: RepaintBoundary(
-                  child: _buildAttackPanel(inAttack, isPicking),
-                ),
-              ),
-              const PanelDivider(),
-              Expanded(
-                flex: 2,
-                child: RepaintBoundary(
-                  child: _buildTerminalHud(fillWidth: true),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
     );
   }
 }

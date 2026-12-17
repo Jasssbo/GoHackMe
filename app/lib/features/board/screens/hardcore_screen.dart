@@ -7,8 +7,10 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/router/app_router.dart';
 import '../../../core/theme/cyberpunk_colors.dart';
+import '../../../core/theme/xp_luna_theme.dart';
 import '../../../services/audio_service.dart';
 import '../providers/local_game_provider.dart';
+import '../widgets/layout/terminal_log_severity.dart';
 
 // ── HardcoreScreen ────────────────────────────────────────────────────────
 
@@ -134,28 +136,30 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
   void _onEvent(GameEvent event) {
     final state = ref.read(localGameProvider);
     final line = switch (event) {
-      StonePlacedEvent(:final playerId, :final pos, :final isHijacked) =>
-        isHijacked
-            ? '  >> HIJACK_STONE  ${_coordLabel(pos)}  [${_name(state, playerId)}]'
-            : '  >> NODE_PLACED   ${_coordLabel(pos)}  [${_name(state, playerId)}]',
+      StonePlacedEvent(:final playerId, :final pos, :final isHijacked) => isHijacked
+          ? '  >> HIJACK_STONE  ${_coordLabel(pos)}  [${_name(state, playerId)}]'
+          : '  >> NODE_PLACED   ${_coordLabel(pos)}  [${_name(state, playerId)}]',
       StonesCapturedEvent(:final capturedByPlayerId, :final captured) =>
         '  >> CAPTURE  ${captured.length} stone${captured.length == 1 ? '' : 's'}'
-        '  [${_name(state, capturedByPlayerId)}]',
+            '  [${_name(state, capturedByPlayerId)}]',
       PlayerPassedEvent(:final playerId) =>
         '  >> PASS  [${_name(state, playerId)}]',
-      TurnAdvancedEvent(:final newCurrentPlayerId, :final turnNumber) =>
-        '  T:$turnNumber  AWAITING  [${_name(state, newCurrentPlayerId)}]',
-      AttackLaunchedEvent(:final type, :final attackerPlayerId,
-        :final targetPlayerId, :final wasBlocked) =>
+      AttackLaunchedEvent(
+        :final type,
+        :final attackerPlayerId,
+        :final targetPlayerId,
+        :final wasBlocked
+      ) =>
         wasBlocked
             ? '  >> ${type.name.toUpperCase()}.sh  BLOCKED  [${_name(state, targetPlayerId)} used PATCH]'
             : '  >> ${type.name.toUpperCase()}.sh  LAUNCHED  '
-              '${_name(state, attackerPlayerId)} → ${_name(state, targetPlayerId)}',
-      DdosSkipEvent(:final skippedPlayerId) =>
-        '  >> DDoS  SKIP  [${_name(state, skippedPlayerId)}]',
+                '${_name(state, attackerPlayerId)} → ${_name(state, targetPlayerId)}',
       HijackActivatedEvent(:final hijackerPlayerId, :final victimPlayerId) =>
         '  >> MITM  ${_name(state, hijackerPlayerId)} HIJACKED ${_name(state, victimPlayerId)}',
       GameOverEvent(:final scores) => _buildScoreLine(state, scores),
+      PlayerEliminatedEvent(:final playerId, :final purged) => purged.isEmpty
+          ? '  >> NODE_LOST  [${_name(state, playerId)}]'
+          : '  >> NODE_PURGED  ${purged.length} released  [${_name(state, playerId)}]',
     };
     _appendLine(line, kind: _LineKind.event);
   }
@@ -163,7 +167,8 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
   String _name(GameState? state, String id) {
     if (state == null) return id;
     return state.players
-        .firstWhere((p) => p.id == id, orElse: () => Player(id: id, displayName: id))
+        .firstWhere((p) => p.id == id,
+            orElse: () => Player(id: id, displayName: id))
         .displayName;
   }
 
@@ -231,7 +236,7 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
           notifier.undo();
           _appendLine('  >> UNDO executed.', kind: _LineKind.system);
         } else {
-          _appendLine('  ERR: nothing to undo.', kind: _LineKind.system);
+          _appendLine('  ERR: nothing to undo.', kind: _LineKind.warn);
         }
 
       case 'pass' || 'p' when parts.length == 1:
@@ -239,7 +244,8 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
 
       case 'place' || 'pl':
         if (parts.length < 2) {
-          _appendLine('  ERR: usage: place <coord>  e.g. place A1', kind: _LineKind.system);
+          _appendLine('  ERR: usage: place <coord>  e.g. place A1',
+              kind: _LineKind.warn);
           return;
         }
         _doPlace(parts[1]);
@@ -250,8 +256,9 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
 
       case 'attack' || 'atk':
         if (parts.length < 2) {
-          _appendLine('  ERR: usage: attack <type> [target]  e.g. attack ddos bot_1',
-              kind: _LineKind.system);
+          _appendLine(
+              '  ERR: usage: attack <type> [target]  e.g. attack ddos bot_1',
+              kind: _LineKind.warn);
           return;
         }
         _doAttack(parts.sublist(1));
@@ -276,7 +283,7 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
     final pos = _parseCoord(coord);
     if (pos == null) {
       _appendLine('  ERR: invalid coordinate "$coord".  Example: A1, Q10',
-          kind: _LineKind.system);
+          kind: _LineKind.warn);
       return;
     }
     ref.read(localGameProvider.notifier).placeStone(pos);
@@ -302,7 +309,7 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
   void _doAttack(List<String> args) {
     final state = ref.read(localGameProvider);
     if (state == null) {
-      _appendLine('  ERR: no active session.', kind: _LineKind.system);
+      _appendLine('  ERR: no active session.', kind: _LineKind.warn);
       return;
     }
     final notifier = ref.read(localGameProvider.notifier);
@@ -315,7 +322,7 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
       _appendLine(
         '  ERR: unknown attack "$typeName".\n'
         '  Available: ${AttackType.values.map((t) => t.name).join(', ')}',
-        kind: _LineKind.system,
+        kind: _LineKind.warn,
       );
       return;
     }
@@ -326,16 +333,14 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
     if (args.length >= 2) {
       final raw = args[1];
       // Accept partial match on display name or ID.
-      final match = state.players
-          .where((p) => p.id != attackerId)
-          .firstWhere(
+      final match = state.players.where((p) => p.id != attackerId).firstWhere(
             (p) =>
                 p.id.toLowerCase().contains(raw) ||
                 p.displayName.toLowerCase().contains(raw),
             orElse: () => Player(id: '', displayName: ''),
           );
       if (match.id.isEmpty) {
-        _appendLine('  ERR: player "$raw" not found.', kind: _LineKind.system);
+        _appendLine('  ERR: player "$raw" not found.', kind: _LineKind.warn);
         return;
       }
       targetId = match.id;
@@ -346,22 +351,32 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
         orElse: () => Player(id: '', displayName: ''),
       );
       if (opponent.id.isEmpty) {
-        _appendLine('  ERR: no target player.', kind: _LineKind.system);
+        _appendLine('  ERR: no target player.', kind: _LineKind.warn);
         return;
       }
       targetId = opponent.id;
     }
 
+    // Self-applied / broadcast attacks always target the attacker.
+    if (type == AttackType.patch ||
+        type == AttackType.backdoor ||
+        type == AttackType.knightseye ||
+        type == AttackType.psyche) {
+      targetId = attackerId;
+    }
+
     // Position-based attacks (worm) require a coordinate argument.
     if (type == AttackType.worm) {
       if (args.length < 3) {
-        _appendLine('  ERR: worm requires a target coordinate.  e.g. attack worm bot_1 B4',
-            kind: _LineKind.system);
+        _appendLine(
+            '  ERR: worm requires a target coordinate.  e.g. attack worm bot_1 B4',
+            kind: _LineKind.warn);
         return;
       }
       final pos = _parseCoord(args[2]);
       if (pos == null) {
-        _appendLine('  ERR: invalid coordinate "${args[2]}".', kind: _LineKind.system);
+        _appendLine('  ERR: invalid coordinate "${args[2]}".',
+            kind: _LineKind.warn);
         return;
       }
       notifier.launchAttack(AttackAction(
@@ -435,6 +450,19 @@ class _HardcoreScreenState extends ConsumerState<HardcoreScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<List<String>>(localGameLogProvider, (prev, next) {
+      if (next.isEmpty) return;
+      final latest = next.last;
+      if (prev != null && prev.isNotEmpty && identical(prev.last, latest)) {
+        return;
+      }
+      final severity = classifyTerminalLogLine(latest);
+      if (severity == TerminalLogSeverity.warning) {
+        _appendLine('  $latest', kind: _LineKind.warn);
+      } else if (severity == TerminalLogSeverity.fatal) {
+        _appendLine('  $latest', kind: _LineKind.err);
+      }
+    });
     // Watch game state to update input availability (disable during bot turn).
     final gameState = ref.watch(localGameProvider);
     final notifier = ref.read(localGameProvider.notifier);
@@ -501,7 +529,7 @@ const _kHelpText = '''
 
 // ── Sub-widgets ───────────────────────────────────────────────────────────
 
-enum _LineKind { user, event, system, err }
+enum _LineKind { user, event, system, warn, err }
 
 class _TermLine {
   final String text;
@@ -568,7 +596,8 @@ class _LineWidget extends StatelessWidget {
       _LineKind.user => CyberpunkColors.cyan.withValues(alpha: 0.90),
       _LineKind.event => CyberpunkColors.green.withValues(alpha: 0.85),
       _LineKind.system => CyberpunkColors.magenta.withValues(alpha: 0.85),
-      _LineKind.err => CyberpunkColors.error.withValues(alpha: 0.90),
+      _LineKind.warn => XpLunaColors.consoleYellow.withValues(alpha: 0.92),
+      _LineKind.err => XpLunaColors.noirNeonRed.withValues(alpha: 0.92),
     };
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 0.5),
@@ -639,7 +668,8 @@ class _InputRow extends StatelessWidget {
                 border: InputBorder.none,
                 isDense: true,
                 contentPadding: EdgeInsets.zero,
-                hintText: enabled ? 'enter command...' : 'waiting for opponent...',
+                hintText:
+                    enabled ? 'enter command...' : 'waiting for opponent...',
                 hintStyle: TextStyle(
                   color: CyberpunkColors.magenta.withValues(alpha: 0.20),
                   fontSize: 11,

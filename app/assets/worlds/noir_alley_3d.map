@@ -1,0 +1,128 @@
+{
+  "id": "noir_alley_3d",
+  "winPath": "C:\\Program Files\\GoHackMe\\worlds\\noir_alley_3d.map",
+  "title": "NOIR_CITY.3D",
+  "worldStyle": "noir3d",
+  "camera": {
+    "yaw": 0.64,
+    "pitch": 0.56,
+    "zoom": 0.88,
+    "ortho": false
+  },
+  "sky": {
+    "top": "#07060D",
+    "mid": "#151224",
+    "bot": "#261B30",
+    "street": "#0E1018"
+  },
+  "plaza": {
+    "top": "#A4A8B0",
+    "alt": "#A4A8B0",
+    "sideA": "#6A6E78",
+    "sideB": "#4E525C",
+    "edge": "#2A2E38",
+    "basin": "#0A1C24",
+    "accent": "#2A2E38"
+  },
+  "stones": {
+    "p1": {
+      "base": "#14161F",
+      "bandLo": "#07080C",
+      "bandMid": "#191C28",
+      "bandHi": "#3D465E",
+      "capFill": "#A8B6D4",
+      "rimColor": "#000000"
+    },
+    "p2": {
+      "base": "#EFE6D2",
+      "bandLo": "#8B8270",
+      "bandMid": "#D6CCB6",
+      "bandHi": "#FFF8EA",
+      "capFill": "#FFFFFF",
+      "rimColor": "#2A241C"
+    },
+    "p3": {
+      "base": "#FF2448",
+      "bandLo": "#7A0A1E",
+      "bandMid": "#E0193C",
+      "bandHi": "#FF6E87",
+      "capFill": "#FFE0E6",
+      "rimColor": "#33000A"
+    },
+    "p4": {
+      "base": "#24E0B8",
+      "bandLo": "#0A5E4D",
+      "bandMid": "#18C29E",
+      "bandHi": "#7EF5DC",
+      "capFill": "#E6FFF9",
+      "rimColor": "#042921"
+    }
+  },
+  "buildings": [
+    {
+      "fx": -1.0, "fz": -0.95, "sx": 0.30, "sz": 0.30, "heightMul": 1.05,
+      "wallA": "#12131B", "wallB": "#0B0C12", "roof": "#1C1F2B",
+      "windowColor": "#C49752", "sign": "NOIR", "signColor": "#C82D44",
+      "hasTower": true
+    },
+    {
+      "fx": -0.46, "fz": -1.05, "sx": 0.34, "sz": 0.25, "heightMul": 0.78,
+      "wallA": "#15161F", "wallB": "#0D0E14", "roof": "#20222E",
+      "windowColor": "#289C8E", "sign": "SECTOR_07", "signColor": "#2AC2A8"
+    },
+    {
+      "fx": 0.12, "fz": -1.08, "sx": 0.32, "sz": 0.26, "heightMul": 1.18,
+      "wallA": "#11151E", "wallB": "#0A0D14", "roof": "#1B212E",
+      "windowColor": "#B89D68", "sign": "24H", "signColor": "#C82D44",
+      "hasTower": true
+    },
+    {
+      "fx": 0.70, "fz": -1.00, "sx": 0.32, "sz": 0.28, "heightMul": 0.88,
+      "wallA": "#161620", "wallB": "#0E0E15", "roof": "#212230",
+      "windowColor": "#B8845A", "sign": "HOME", "signColor": "#C99648",
+      "landmark": "home", "hasDoor": true
+    },
+    {
+      "fx": 1.04, "fz": -0.48, "sx": 0.26, "sz": 0.34, "heightMul": 0.96,
+      "wallA": "#131721", "wallB": "#0C0F16", "roof": "#1E2433",
+      "windowColor": "#289C8E", "sign": "PROXY", "signColor": "#C99648"
+    },
+    {
+      "fx": 1.08, "fz": 0.14, "sx": 0.28, "sz": 0.32, "heightMul": 0.74,
+      "wallA": "#17141D", "wallB": "#0E0C13", "roof": "#221E2B",
+      "windowColor": "#B89D68", "hasTower": true
+    },
+    {
+      "fx": 1.00, "fz": 0.72, "sx": 0.30, "sz": 0.30, "heightMul": 1.10,
+      "wallA": "#12151E", "wallB": "#0B0D14", "roof": "#1C212E",
+      "windowColor": "#9C3E52", "sign": "WIRED", "signColor": "#C82D44"
+    },
+    {
+      "fx": 0.50, "fz": 1.05, "sx": 0.34, "sz": 0.26, "heightMul": 0.84,
+      "wallA": "#141720", "wallB": "#0D0F16", "roof": "#1F2330",
+      "windowColor": "#A89364"
+    },
+    {
+      "fx": -0.10, "fz": 1.08, "sx": 0.32, "sz": 0.26, "heightMul": 1.12,
+      "wallA": "#12151D", "wallB": "#0B0D14", "roof": "#1C202B",
+      "windowColor": "#289C8E", "sign": "NODE", "signColor": "#2AC2A8",
+      "hasTower": true
+    },
+    {
+      "fx": -0.68, "fz": 1.02, "sx": 0.30, "sz": 0.28, "heightMul": 0.80,
+      "wallA": "#16141D", "wallB": "#0E0C13", "roof": "#221F2B",
+      "windowColor": "#B8845A"
+    },
+    {
+      "fx": -1.04, "fz": 0.50, "sx": 0.26, "sz": 0.32, "heightMul": 0.98,
+      "wallA": "#131720", "wallB": "#0C0F16", "roof": "#1E2330",
+      "windowColor": "#A86670", "sign": "CAFE", "signColor": "#C82D44",
+      "landmark": "cafe", "hasDoor": true
+    },
+    {
+      "fx": -1.06, "fz": -0.14, "sx": 0.28, "sz": 0.34, "heightMul": 0.86,
+      "wallA": "#151620", "wallB": "#0D0E16", "roof": "#20212E",
+      "windowColor": "#A89364", "hasTower": true
+    }
+  ]
+}

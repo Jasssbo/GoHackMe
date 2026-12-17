@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../theme/cyberpunk_colors.dart';
 
+/// Public web copy of the zero-data privacy policy (GitHub Pages, `docs/privacy.html`).
+const kPrivacyPolicyUrl = 'https://jasssbo.github.io/GoHackMe/privacy.html';
+
 /// Cyberpunk-styled Zero-Data Privacy Notice dialog satisfying
 /// Apple App Store Review Guideline 5.1.1 and Google Play Policy.
 class PrivacyNoticeDialog extends StatelessWidget {
@@ -57,7 +60,9 @@ class PrivacyNoticeDialog extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 12),
-              Container(height: 1, color: CyberpunkColors.green.withValues(alpha: 0.4)),
+              Container(
+                  height: 1,
+                  color: CyberpunkColors.green.withValues(alpha: 0.4)),
               const SizedBox(height: 12),
               const Text(
                 '1. ZERO DATA COLLECTION\n'
@@ -69,7 +74,7 @@ class PrivacyNoticeDialog extends StatelessWidget {
                 '4. NO THIRD-PARTY TRACKERS\n'
                 'No third-party advertising, analytics, or behavioral tracking SDKs are bundled in this binary.\n\n'
                 '5. PUBLIC WEB PRIVACY POLICY\n'
-                'https://jasssbo.github.io/GoHackMe/privacy.html',
+                '$kPrivacyPolicyUrl',
                 style: TextStyle(
                   color: Colors.white70,
                   fontSize: 10,

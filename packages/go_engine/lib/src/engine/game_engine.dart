@@ -7,6 +7,7 @@ import '../models/stone_color.dart';
 import 'attack_system.dart';
 import 'game_event.dart';
 import 'go_rules.dart';
+import 'player_presence.dart';
 import 'scorer.dart';
 
 // ── Action result sealed type ─────────────────────────────────────────────
@@ -72,22 +73,17 @@ class GameEngine {
 
     // Check DDOS effect
     if (state.hasEffect(playerId, AttackType.ddos)) {
-      return const ActionFailure('DDOS_ACTIVE: your placement is blocked');
+      return const ActionFailure('DDOS_ACTIVE');
     }
 
     final playerIndex = state.players.indexWhere((p) => p.id == playerId);
     final color = StoneColor.fromIndex(playerIndex);
 
-    // Validate Go rules
-    final error = GoRules.validatePlacement(
-      state.board,
-      pos,
-      color,
-      state.boardHashes,
-    );
-    if (error != null) return ActionFailure(error);
+    // Validate and apply Go rules in a single pass.
+    final placed = GoRules.tryPlace(state.board, pos, color, state.boardHashes);
+    if (placed.error != null) return ActionFailure(placed.error!);
 
-    return _applyPlacement(state, playerId, playerIndex, pos, color);
+    return _applyPlacement(state, playerId, pos, color, placed);
   }
 
   /// Resolves a stalled [GamePhase.hijackedVictimPlacement] (hijacker AFK or
@@ -102,7 +98,7 @@ class GameEngine {
     for (var x = 0; x < size; x++) {
       for (var y = 0; y < size; y++) {
         final pos = Position(x, y);
-        if (state.board.at(pos) != null) continue;
+        if (state.board.isHole(pos) || state.board.at(pos) != null) continue;
         final r = placeStone(state, hijacker, pos);
         if (r is ActionSuccess) return r;
       }
@@ -153,67 +149,24 @@ class GameEngine {
     final victimIdx = state.players.indexWhere((p) => p.id == victimId);
     final color = StoneColor.fromIndex(victimIdx);
 
-    // Validate Go rules using the victim’s colour.
-    final error = GoRules.validatePlacement(
-      state.board,
-      pos,
-      color,
-      state.boardHashes,
-    );
-    if (error != null) return ActionFailure(error);
-
-    // Apply the stone placement and captures.
-    final (boardAfterMove, capturedPositions) =
-        GoRules.applyPlacement(state.board, pos, color);
-
-    // Handle honeypot captures.
-    final (finalBoard, honeypotLog, honeypotBonusCaptures) =
-        _resolveHoneypots(state, boardAfterMove, capturedPositions);
-
-    final captureCount = capturedPositions.length;
-    final earned = Scorer.subnetsForPlacement(finalBoard, pos, captureCount);
+    // Validate and apply Go rules using the victim's colour.
+    final placed = GoRules.tryPlace(state.board, pos, color, state.boardHashes);
+    if (placed.error != null) return ActionFailure(placed.error!);
 
     // Subnets and captures are credited to the hijacker (they control the stone).
-    final newCaptures = Map<String, int>.from(state.captureCount);
-    newCaptures[playerId] = (newCaptures[playerId] ?? 0) + captureCount;
+    final c = _commitPlacement(state, playerId, pos, placed);
+    final log = c.captureCount > 0
+        ? '>> MITM :: HIJACK_NODE (${c.captureCount} captured) [+${c.earned} SN]${c.honeypotSuffix}'
+        : '>> MITM :: HIJACK_NODE [+${c.earned} SN]${c.honeypotSuffix}';
 
-    final newSubnets = Map<String, int>.from(state.subnets);
-    newSubnets[playerId] = (newSubnets[playerId] ?? 0) + earned;
-    // Credit honeypot-owner bonus captures.
-    for (final entry in honeypotBonusCaptures.entries) {
-      newSubnets[entry.key] = (newSubnets[entry.key] ?? 0) + entry.value;
-      newCaptures[entry.key] = (newCaptures[entry.key] ?? 0) + entry.value;
-    }
-
-    final newHistory = [
-      ...state.boardHashes,
-      state.board.zobristHash,
-    ];
-
-    final log = captureCount > 0
-        ? '>> BACKDOOR :: HIJACK_NODE ($captureCount captured) [+$earned SN]${honeypotLog.isNotEmpty ? ' | $honeypotLog' : ''}'
-        : '>> MITM :: HIJACK_NODE [+$earned SN]${honeypotLog.isNotEmpty ? ' | $honeypotLog' : ''}';
-
-    // Clear the backdoor entry for the victim.
+    // Clear the hijack entry for the victim.
     final newBackdoorBy = Map<String, String?>.from(state.backdoorBy)
       ..[victimId] = null;
-
-    // Remove backdoor + any fired honeypot effects.
-    final withoutBackdoor = state.activeEffects.toList();
-    final finalEffects =
-        _removeFiredHoneypots(withoutBackdoor, state, capturedPositions);
 
     // Advance turn from the victim's position (not the hijacker's).
     final nextIndex = (victimIdx + 1) % state.players.length;
     final nextPlayerId = state.players[nextIndex].id;
-    var nextState = state.copyWith(
-      board: finalBoard,
-      boardHashes: newHistory,
-      subnets: newSubnets,
-      captureCount: newCaptures,
-      consecutivePasses: 0,
-      phase: GamePhase.attack,
-      activeEffects: finalEffects,
+    var nextState = c.state.copyWith(
       backdoorBy: newBackdoorBy,
       currentPlayerIndex: nextIndex,
       turnNumber: state.turnNumber + 1,
@@ -226,12 +179,12 @@ class GameEngine {
       color: color,
       isHijacked: true,
     );
-    final chainResult = _autoResolveEffects(nextState, log);
-    if (chainResult case ActionSuccess(:final newState, :final logMessage)) {
-      return ActionSuccess(newState,
-          logMessage: logMessage, event: hijackPlaceEvent);
-    }
-    return chainResult;
+    final resolved = _autoResolveEffects(nextState, log);
+    return ActionSuccess(
+      resolved.state,
+      logMessage: resolved.logMessage,
+      event: hijackPlaceEvent,
+    );
   }
 
   // ── Pass ──────────────────────────────────────────────────────────────────
@@ -269,14 +222,12 @@ class GameEngine {
       phase: GamePhase.attack,
     );
     nextState = AttackSystem.tickEffectsForPlayer(nextState, nextPlayerId);
-    final passChain = _autoResolveEffects(nextState, '>> IDLE_PROTOCOL :: PASS');
-    // Carry the pass event through the chain result.
-    if (passChain case ActionSuccess(:final newState, :final logMessage)) {
-      return ActionSuccess(newState,
-          logMessage: logMessage,
-          event: PlayerPassedEvent(playerId: playerId));
-    }
-    return passChain;
+    final resolved = _autoResolveEffects(nextState, '>> IDLE_PROTOCOL :: PASS');
+    return ActionSuccess(
+      resolved.state,
+      logMessage: resolved.logMessage,
+      event: PlayerPassedEvent(playerId: playerId),
+    );
   }
 
   // ── End attack phase / advance turn ──────────────────────────────────────
@@ -300,7 +251,13 @@ class GameEngine {
       phase: GamePhase.attack,
     );
     nextState = AttackSystem.tickEffectsForPlayer(nextState, nextPlayerId);
-    return _autoResolveEffects(nextState, '>> LAYER::T${state.turnNumber} ADVANCE');
+    final resolved =
+        _autoResolveEffects(nextState, '>> LAYER::T${state.turnNumber} ADVANCE');
+    return ActionSuccess(
+      resolved.state,
+      logMessage: resolved.logMessage,
+      event: resolved.event,
+    );
   }
 
   // ── Launch attack ─────────────────────────────────────────────────────────
@@ -308,32 +265,39 @@ class GameEngine {
   /// Processes an attack action during the placement or attack phase.
   ///
   /// If the target has an active [AttackType.patch] effect, the attack cost is
-  /// still paid but the attack is blocked (one patch is consumed).
-  static ActionResult launchAttack(GameState state, AttackAction action) {
-    final error = AttackSystem.validateAttack(state, action);
+  /// still paid but the attack is blocked (one patch is consumed), except for
+  /// [AttackType.psyche] which is unblockable and bypasses all PATCH shields.
+  static ActionResult launchAttack(
+    GameState state,
+    AttackAction action, {
+    DateTime? now,
+  }) {
+    final cleaned = AttackSystem.pruneExpiredEffects(state, now: now);
+    final error = AttackSystem.validateAttack(cleaned, action);
     if (error != null) return ActionFailure(error);
 
     final card = AttackCard.forType(action.type);
 
     // Deduct the attacker's cost first.
-    final costDeducted = state.copyWith(
+    final costDeducted = cleaned.copyWith(
       subnets: {
-        ...state.subnets,
+        ...cleaned.subnets,
         action.attackerPlayerId:
-            state.subnetsOf(action.attackerPlayerId) - card.subnetCost,
+            cleaned.subnetsOf(action.attackerPlayerId) - card.subnetCost,
       },
     );
 
     // PATCH intercept: block one incoming attack if the target is shielded.
-    // Self-applied / broadcast attacks (where attacker targets self, such as
-    // PATCH, BACKDOOR, KNIGHTS_EYE, PSYCHE) must never consume the attacker's
-    // own PATCH shield.
+    // Self-applied / broadcast attacks (PATCH, BACKDOOR, KNIGHTS_EYE) never
+    // consume the attacker's own PATCH shield, and PSYCHE is unblockable and
+    // bypasses all PATCH shields regardless of targetPlayerId.
     if (action.type != AttackType.patch &&
+        action.type != AttackType.psyche &&
         action.targetPlayerId != action.attackerPlayerId &&
         AttackSystem.isPatched(costDeducted, action.targetPlayerId)) {
       final blocked =
           AttackSystem.consumePatch(costDeducted, action.targetPlayerId);
-      final targetName = state.players
+      final targetName = cleaned.players
           .firstWhere((p) => p.id == action.targetPlayerId,
               orElse: () =>
                   Player(id: action.targetPlayerId, displayName: '???'))
@@ -353,9 +317,10 @@ class GameEngine {
 
     // Apply the attack effect on the cost-already-deducted state.
     // applyAttack no longer deducts cost itself (SRP: cost is owned here).
-    final newState = AttackSystem.applyAttack(costDeducted, action);
+    final newState =
+        AttackSystem.applyAttack(costDeducted, action, now: now);
 
-    final targetName = state.players
+    final targetName = cleaned.players
         .firstWhere((p) => p.id == action.targetPlayerId,
             orElse: () =>
                 Player(id: action.targetPlayerId, displayName: '???'))
@@ -409,40 +374,14 @@ class GameEngine {
     );
   }
 
-  // ── DDOS auto-skip ────────────────────────────────────────────────────────
-
-  /// Auto-skips the current player whose placement is blocked by DDOS.
-  ///
-  /// Call this when [state.hasEffect(state.currentPlayerId, AttackType.ddos)]
-  /// is true at the start of a placement phase.
-  static ActionResult skipDdosVictim(GameState state) {
-    final playerId = state.currentPlayerId;
-    // Tick the victim's effects again (they were already ticked at turn start;
-    // this second tick consumes the remaining DDOS, 1 → 0).
-    var tickedState = AttackSystem.tickEffectsForPlayer(state, playerId);
-    // Advance to next player and tick their effects at their turn start.
-    final nextIndex = (state.currentPlayerIndex + 1) % state.players.length;
-    final nextPlayerId = state.players[nextIndex].id;
-    var nextState = tickedState.copyWith(
-      currentPlayerIndex: nextIndex,
-      turnNumber: state.turnNumber + 1,
-      phase: GamePhase.attack,
-    );
-    nextState = AttackSystem.tickEffectsForPlayer(nextState, nextPlayerId);
-    return ActionSuccess(
-      nextState,
-      logMessage: '>> DDoS_ACTIVE :: ${state.currentPlayer.displayName} SIGNAL BLOCKED',
-      event: DdosSkipEvent(skippedPlayerId: playerId),
-    );
-  }
-
   // ── Private helpers ───────────────────────────────────────────────────────
 
   /// Resolves any chained DDOS skips and BACKDOOR hijacks after a turn
   /// advance.  Called at the end of [_applyPlacement], [pass], [endAttackPhase],
   /// and [_placeHijacked] so that callers never need to handle these effects
-  /// externally.
-  static ActionResult _autoResolveEffects(GameState state, String? baseLog) {
+  /// externally without double-incrementing [GameState.sequenceId].
+  static ({GameState state, String? logMessage, GameEvent? event})
+      _autoResolveEffects(GameState state, String? baseLog) {
     final logs = <String>[
       if (baseLog != null && baseLog.isNotEmpty) baseLog,
     ];
@@ -467,8 +406,8 @@ class GameEngine {
                 orElse: () => Player(id: currentId, displayName: '???'))
             .displayName;
         logs.add('>> MITM :: $hijackerName HIJACKED $victimName UPLINK');
-        return ActionSuccess(
-          state.copyWith(
+        return (
+          state: state.copyWith(
             currentPlayerIndex: hijackerIndex,
             phase: GamePhase.hijackedVictimPlacement,
           ),
@@ -504,36 +443,44 @@ class GameEngine {
       break; // Normal turn — no special effects.
     }
 
-    return ActionSuccess(
-      state,
+    return (
+      state: state,
       logMessage: logs.isNotEmpty ? logs.join(' | ') : null,
+      event: null,
     );
   }
 
   /// Core placement logic shared by [placeStone] (normal turn).
-  static ActionResult _applyPlacement(
+  /// Shared bookkeeping for every legal placement: honeypot explosions,
+  /// subnet / capture credit to [placerId], superko history and fired-trap
+  /// cleanup. Returns the committed state (turn not yet advanced) plus the
+  /// numbers each caller needs for its log line and event.
+  static ({
     GameState state,
-    String playerId,
-    int playerIndex,
+    int captureCount,
+    int earned,
+    String honeypotSuffix,
+  }) _commitPlacement(
+    GameState state,
+    String placerId,
     Position pos,
-    StoneColor color,
+    PlacementResult placed,
   ) {
-    final (boardAfterMove, capturedPositions) =
-        GoRules.applyPlacement(state.board, pos, color);
+    final capturedPositions = placed.captured;
 
     // Resolve any honeypot captures.
     final (finalBoard, honeypotLog, honeypotBonusCaptures) =
-        _resolveHoneypots(state, boardAfterMove, capturedPositions);
+        _resolveHoneypots(state, placed.board, capturedPositions);
 
     final captureCount = capturedPositions.length;
     final earned = Scorer.subnetsForPlacement(finalBoard, pos, captureCount);
 
     final newCaptureCount = Map<String, int>.from(state.captureCount);
-    newCaptureCount[playerId] =
-        (newCaptureCount[playerId] ?? 0) + captureCount;
+    newCaptureCount[placerId] =
+        (newCaptureCount[placerId] ?? 0) + captureCount;
 
     final newSubnets = Map<String, int>.from(state.subnets);
-    newSubnets[playerId] = (newSubnets[playerId] ?? 0) + earned;
+    newSubnets[placerId] = (newSubnets[placerId] ?? 0) + earned;
     // Credit honeypot-owner bonus captures (1 subnet each, no base or star bonus).
     for (final entry in honeypotBonusCaptures.entries) {
       newSubnets[entry.key] = (newSubnets[entry.key] ?? 0) + entry.value;
@@ -541,18 +488,38 @@ class GameEngine {
           (newCaptureCount[entry.key] ?? 0) + entry.value;
     }
 
-    final newHistory = [
-      ...state.boardHashes,
-      state.board.zobristHash,
-    ];
+    return (
+      state: state.copyWith(
+        board: finalBoard,
+        boardHashes: [...state.boardHashes, state.board.zobristHash],
+        subnets: newSubnets,
+        captureCount: newCaptureCount,
+        consecutivePasses: 0,
+        phase: GamePhase.attack,
+        // Remove fired honeypot effects from active effects.
+        activeEffects: _removeFiredHoneypots(
+            state.activeEffects, state, capturedPositions),
+      ),
+      captureCount: captureCount,
+      earned: earned,
+      honeypotSuffix: honeypotLog.isNotEmpty ? ' | $honeypotLog' : '',
+    );
+  }
 
+  static ActionResult _applyPlacement(
+    GameState state,
+    String playerId,
+    Position pos,
+    StoneColor color,
+    PlacementResult placed,
+  ) {
+    final c = _commitPlacement(state, playerId, pos, placed);
+    final captureCount = c.captureCount;
+    final capturedPositions = placed.captured;
     final log = captureCount > 0
-        ? '>> NODE_CAPTURE :: $captureCount TAKEN [+$earned SN]${honeypotLog.isNotEmpty ? ' | $honeypotLog' : ''}'
-        : '>> +$earned SN ACQUIRED${honeypotLog.isNotEmpty ? ' | $honeypotLog' : ''}';
-
-    // Remove fired honeypot effects from active effects.
-    final finalEffects =
-        _removeFiredHoneypots(state.activeEffects, state, capturedPositions);
+        ? '>> NODE_CAPTURE :: $captureCount TAKEN [+${c.earned} SN]${c.honeypotSuffix}'
+        : '>> +${c.earned} SN ACQUIRED${c.honeypotSuffix}';
+    final finalEffects = c.state.activeEffects;
 
     // BACKDOOR double-stone: if the current player has an active backdoor
     // effect, consume it and keep their turn instead of advancing.
@@ -564,13 +531,7 @@ class GameEngine {
           .where((e) =>
               !(e.targetPlayerId == playerId && e.type == AttackType.backdoor))
           .toList();
-      final sameTurnState = state.copyWith(
-        board: finalBoard,
-        boardHashes: newHistory,
-        subnets: newSubnets,
-        captureCount: newCaptureCount,
-        consecutivePasses: 0,
-        phase: GamePhase.attack,
+      final sameTurnState = c.state.copyWith(
         activeEffects: effectsWithoutBackdoor,
         // currentPlayerIndex stays the same — second stone this turn
       );
@@ -591,14 +552,7 @@ class GameEngine {
     final nextIndex =
         (state.currentPlayerIndex + 1) % state.players.length;
     final nextPlayerId = state.players[nextIndex].id;
-    var nextState = state.copyWith(
-      board: finalBoard,
-      boardHashes: newHistory,
-      subnets: newSubnets,
-      captureCount: newCaptureCount,
-      consecutivePasses: 0,
-      phase: GamePhase.attack,
-      activeEffects: finalEffects,
+    var nextState = c.state.copyWith(
       currentPlayerIndex: nextIndex,
       turnNumber: state.turnNumber + 1,
     );
@@ -614,11 +568,12 @@ class GameEngine {
             pos: pos,
             color: color,
           ) as GameEvent;
-    final placeChain = _autoResolveEffects(nextState, log);
-    if (placeChain case ActionSuccess(:final newState, :final logMessage)) {
-      return ActionSuccess(newState, logMessage: logMessage, event: placeEvent);
-    }
-    return placeChain;
+    final resolved = _autoResolveEffects(nextState, log);
+    return ActionSuccess(
+      resolved.state,
+      logMessage: resolved.logMessage,
+      event: placeEvent,
+    );
   }
 
   /// After [boardAfterCaptures], explodes any honeypot stones that were
@@ -690,8 +645,107 @@ class GameEngine {
     }).toList();
   }
 
+  /// Removes expired time-based effects from [state] and increments
+  /// [GameState.sequenceId] when at least one effect was pruned.
+  /// Returns null when no effect has expired at [now].
+  static ActionSuccess? pruneExpiredEffects(GameState state, {DateTime? now}) {
+    final pruned = AttackSystem.pruneExpiredEffects(state, now: now);
+    if (identical(pruned, state)) return null;
+    return ActionSuccess(
+      pruned,
+      logMessage: '>> PSYCHE_EXPIRED',
+    );
+  }
+
+  /// Transitions an active match directly to [GamePhase.scoring] on forfeit,
+  /// incrementing [GameState.sequenceId] so clients never drop the packet.
+  static ActionSuccess forfeitToScoring(
+    GameState state, {
+    String logMessage = 'GAME_OVER',
+  }) {
+    return ActionSuccess(
+      state.copyWith(phase: GamePhase.scoring),
+      logMessage: logMessage,
+    );
+  }
+
+  // ── Player presence (multiplayer hosts) ──────────────────────────────────
+
+  /// Marks [playerId] as offline but still able to reconnect until
+  /// [graceEndsAt]. Turn order and the turn clock are unaffected.
+  static ActionResult markPlayerOffline(
+    GameState state,
+    String playerId, {
+    required DateTime graceEndsAt,
+  }) {
+    final error = _presenceError(state, playerId);
+    if (error != null) return ActionFailure(error);
+    return ActionSuccess(
+      PlayerPresence.markOffline(state, playerId, graceEndsAt),
+      logMessage: '>> SIGNAL_LOST :: ${_nameOf(state, playerId)}',
+    );
+  }
+
+  /// Clears the offline marker after [playerId] reconnected in time.
+  static ActionResult markPlayerOnline(GameState state, String playerId) {
+    final error = _presenceError(state, playerId);
+    if (error != null) return ActionFailure(error);
+    if (state.offlineUntilOf(playerId) == null) {
+      return const ActionFailure('PLAYER_NOT_OFFLINE');
+    }
+    return ActionSuccess(
+      PlayerPresence.markOnline(state, playerId),
+      logMessage: '>> SIGNAL_RESTORED :: ${_nameOf(state, playerId)}',
+    );
+  }
+
+  /// Eliminates [playerId] after their reconnect grace expired.
+  ///
+  /// With [purgeStones] (3–4 player games) their stones vanish and their
+  /// subnets, shields, traps and hijacks are cleared; see
+  /// [PlayerPresence.eliminate] for the exact rules. Emits a
+  /// [PlayerEliminatedEvent] listing the purged positions.
+  static ActionResult eliminatePlayer(
+    GameState state,
+    String playerId, {
+    bool purgeStones = true,
+  }) {
+    final error = _presenceError(state, playerId);
+    if (error != null) return ActionFailure(error);
+    final r = PlayerPresence.eliminate(
+      state,
+      playerId,
+      purgeStones: purgeStones,
+    );
+    final name = _nameOf(state, playerId);
+    return ActionSuccess(
+      r.state,
+      logMessage: r.purged.isEmpty
+          ? '>> NODE_LOST :: $name'
+          : '>> NODE_PURGED :: $name (${r.purged.length} nodes released)',
+      event: PlayerEliminatedEvent(
+        playerId: playerId,
+        color: state.currentPlayerColor(playerId),
+        purged: r.purged,
+      ),
+    );
+  }
+
+  static String? _presenceError(GameState state, String playerId) {
+    if (isGameOver(state)) return 'GAME_OVER';
+    if (!state.players.any((p) => p.id == playerId)) {
+      return 'PLAYER_NOT_FOUND';
+    }
+    if (state.isEliminated(playerId)) return 'PLAYER_ELIMINATED';
+    return null;
+  }
+
+  static String _nameOf(GameState state, String playerId) => state.players
+      .firstWhere((p) => p.id == playerId,
+          orElse: () => Player(id: playerId, displayName: playerId))
+      .displayName;
+
   // ── Game-over check ───────────────────────────────────────────────────────
 
-  static bool isGameOver(GameState state) =>
-      state.phase == GamePhase.scoring || state.phase == GamePhase.finished;
+  static bool isGameOver(GameState state) => state.phase == GamePhase.scoring;
 }

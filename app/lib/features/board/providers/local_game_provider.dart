@@ -43,6 +43,7 @@ class LocalGameNotifier extends Notifier<GameState?> {
   bool _botTurnPending = false;
   BotDifficulty _difficulty = BotDifficulty.intermediate;
   Timer? _turnTimer;
+  Timer? _psycheExpiryTimer;
 
   // ── Event stream ──────────────────────────────────────────────────────────
 
@@ -71,6 +72,7 @@ class LocalGameNotifier extends Notifier<GameState?> {
   GameState? build() {
     ref.onDispose(() {
       _turnTimer?.cancel();
+      _psycheExpiryTimer?.cancel();
       _eventController.close();
     });
     return null;
@@ -92,6 +94,8 @@ class LocalGameNotifier extends Notifier<GameState?> {
     _difficulty = difficulty;
     _botIds = List.generate(botCount, (i) => 'bot_${i + 1}');
     _undoHistory.clear();
+    _psycheExpiryTimer?.cancel();
+    _psycheExpiryTimer = null;
 
     final botLabels = _makeBotLabels(difficulty, botCount);
     final players = [
@@ -149,6 +153,8 @@ class LocalGameNotifier extends Notifier<GameState?> {
     _difficulty = difficulty;
     _undoHistory.clear();
     _turnTimer?.cancel();
+    _psycheExpiryTimer?.cancel();
+    _psycheExpiryTimer = null;
 
     // Identify bot slots: every player that is NOT the human.
     final botSlots = <int>[];
@@ -163,6 +169,7 @@ class LocalGameNotifier extends Notifier<GameState?> {
         .read(localGameLogProvider.notifier)
         .append('>> SESSION_RESTORED  T${savedState.turnNumber}');
     _resetTurnTimer();
+    _syncPsycheExpiryTimer();
     // If it is a bot's turn right away, kick off bot logic.
     if (state != null && _isBot(state!.currentPlayerId)) {
       _scheduleBotTurn();
@@ -215,10 +222,13 @@ class LocalGameNotifier extends Notifier<GameState?> {
     if (_undoHistory.isEmpty) return;
     _turnTimer?.cancel();
     _turnTimer = null;
+    _psycheExpiryTimer?.cancel();
+    _psycheExpiryTimer = null;
     _botTurnPending = false;
     state = _undoHistory.removeLast();
     ref.read(localGameLogProvider.notifier).append('>> UNDO :: MOVE_REVERTED');
     _resetTurnTimer();
+    _syncPsycheExpiryTimer();
   }
 
   // ── Internal helpers ──────────────────────────────────────────────────────
@@ -269,9 +279,13 @@ class LocalGameNotifier extends Notifier<GameState?> {
 
         if (GameEngine.isGameOver(newState)) {
           _turnTimer?.cancel();
+          _psycheExpiryTimer?.cancel();
+          _psycheExpiryTimer = null;
           _handleGameOver(newState);
           return;
         }
+
+        _syncPsycheExpiryTimer();
 
         // Schedule bot turn when it becomes any bot's turn.
         if (_isBot(newState.currentPlayerId)) {
@@ -343,6 +357,7 @@ class LocalGameNotifier extends Notifier<GameState?> {
           ref.read(localGameLogProvider.notifier).append('$botLabel >> $logMessage');
         }
         state = afterAttack;
+        _syncPsycheExpiryTimer();
       }
     }
 
@@ -361,7 +376,29 @@ class LocalGameNotifier extends Notifier<GameState?> {
     }
   }
 
+  void _syncPsycheExpiryTimer() {
+    _psycheExpiryTimer?.cancel();
+    _psycheExpiryTimer = null;
+    final current = state;
+    if (current == null || GameEngine.isGameOver(current)) return;
+    final expiresAt = current.psycheExpiresAt();
+    if (expiresAt == null) return;
+    final delay = expiresAt.difference(DateTime.now().toUtc());
+    _psycheExpiryTimer = Timer(delay.isNegative ? Duration.zero : delay, () {
+      final s = state;
+      if (s == null || GameEngine.isGameOver(s)) return;
+      final pruned = GameEngine.pruneExpiredEffects(s);
+      if (pruned != null) {
+        state = pruned.newState;
+        ref.read(localGameLogProvider.notifier).append('>> PSYCHE_EXPIRED');
+        _syncPsycheExpiryTimer();
+      }
+    });
+  }
+
   void _handleGameOver(GameState finalState) {
+    _psycheExpiryTimer?.cancel();
+    _psycheExpiryTimer = null;
     final scores = Scorer.areaScore(finalState.board);
     ref.read(localGameLogProvider.notifier).append('>> GAME OVER');
     for (final entry in scores.entries) {

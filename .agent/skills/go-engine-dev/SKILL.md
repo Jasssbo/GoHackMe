@@ -1,39 +1,38 @@
 ---
 name: go-engine-dev
 description: >-
-  Guides development, balancing, and testing of the pure-Dart GoHackMe game engine
-  in packages/go_engine. Use when adding or modifying Go rules, Zobrist superko,
-  Chinese area scoring, cyberattacks (AttackType/AttackSystem), BotPlayer AI,
-  GameState fields, or the shared GameMessage wire protocol.
+  Procedures for developing, balancing and testing the pure-Dart GoHackMe game
+  engine in packages/go_engine. Use when adding or changing Go rules, Zobrist
+  superko, territory holes, Chinese area scoring, cyberattacks
+  (AttackType/AttackSystem), BotPlayer AI, GameState fields, GameEvent, save
+  restore validation, the shared RoomTurnController turn flow, or the
+  GameMessage wire protocol.
 ---
 
 # GoHackMe Engine Development (`packages/go_engine`)
 
-`packages/go_engine` is the authoritative, pure-Dart game core shared by `server/` and `app/`.
+The invariants (pure Dart, immutability, `GameEngine` as the only mutation entry point, `sequenceId`, superko and protocol rules) live in [`packages/go_engine/AGENTS.md`](../../../packages/go_engine/AGENTS.md). Game rules, formulas, attack edge cases and the wire contract are in [engine-invariants.md](./references/engine-invariants.md).
 
-Consult [engine-invariants.md](./references/engine-invariants.md) for Go rules, scoring/subnet formulas, `GamePhase` transitions, attack stacking edge cases, and the `GameMessage` wire contract.
+## Procedures
 
-## Engine-Specific Procedures
+### 1. Adding or changing an engine action
+1. Implement it as a static method on `GameEngine` that returns `ActionResult`. Give failures a new `UPPER_SNAKE_CASE` code.
+2. Emit a typed `GameEvent` on `ActionSuccess` so `app/` can drive audio, haptics and animation without parsing log strings.
+3. If the action changes multiplayer turn flow (timeouts, disconnects, forfeit), put that logic in `lib/src/room/room_turn_controller.dart` so the server `GameRoom` and app `LanHostService` stay identical.
+4. If it adds `GameState` fields, update `toJson`/`fromJson` defensively and extend `SaveRestore.isValid` bounds.
 
-### 1. State Mutations & Events
-- Keep `packages/go_engine` free of `package:flutter/*`, `dart:ui`, and `dart:io`.
-- Route all mutations through static methods on `GameEngine` returning `sealed class ActionResult` (`ActionSuccess` auto-increments `GameState.sequenceId`).
-- Emit a typed `GameEvent` on terminal `ActionSuccess` results so `app/` triggers audio/haptics/animations without parsing log strings.
+### 2. Changing the wire protocol
+Keep `GameMessage.version` at `1` with optional fields. For a breaking change, bump it and add receiver guards in `server/lib/src/ws_handler.dart` and `app/lib/services/` (Wired + LAN transports). Update the contract section of [engine-invariants.md](./references/engine-invariants.md#wire-protocol-gamemessage-contract), `README.md` and `CODEBASE.md` §2.5.
 
-### 2. Superko & Wire Protocol
-- Record pre-move `state.board.zobristHash` in `boardHashes`; never serialize `boardHashes` in `GameState.toJson()`.
-- Keep `GameMessage.version` (`"v"`) backwards-compatible at `1`, or bump `version` with receiver guards in `server/lib/src/ws_handler.dart` and `app/lib/services/`.
+### 3. Cross-package parity checklist
+When changing `AttackType`, `BotDifficulty`, `GamePhase` or a reason code, touch every consumer:
+1. `packages/go_engine`: `models/attack.dart` (`AttackCard.all` sorted ascending by `subnetCost`), `engine/attack_system.dart`, `engine/game_engine.dart`, `engine/bot_player.dart`, `room/room_turn_controller.dart`.
+2. `server/`: `lib/src/game_room.dart`, and `lib/src/ws_handler.dart` for new payloads or phases.
+3. `app/`: `AudioService.playAttack`, `AttackDeckWidget`, `AttackCodexDialog`, `app_router.dart` (`parseBotDifficulty`), `BoardPainter`, the demo lessons (`features/demo/demo_lessons.dart`) and `AppStrings`.
 
-### 3. Cross-Package Parity Checklist
-When modifying `AttackType`, `BotDifficulty`, or `GamePhase`:
-1. `packages/go_engine`: `lib/src/models/attack.dart` (`AttackCard.all` sorted ascending by `subnetCost`), `attack_system.dart`, `game_engine.dart`, `bot_player.dart`.
-2. `server/`: `game_room.dart`, `ws_handler.dart` (if new message payloads, timers, or phases are added).
-3. `app/`: `AudioService.playAttack`, `AttackDeckWidget`, `AttackCodexDialog`, `app_router.dart`, `BoardPainter`.
+### 4. Tests
+Pass a seeded `Random(seed)` to `BotPlayer` and an injected `clock` to `RoomTurnController`. Add a regression test in `packages/go_engine/test/` for every rule edge case you touch.
 
 ## Validation
 
-```bash
-cd packages/go_engine && dart analyze --fatal-infos && dart test
-cd ../../server && dart analyze --fatal-infos && dart test
-cd ../app && flutter analyze --fatal-infos && flutter test
-```
+The engine is upstream of both consumers, so run the full gate: `bash .agent/skills/monorepo-quality-gate/scripts/verify_all.sh --package engine`, then `--package server` and `--package app`.

@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
+import '../../../core/graphics/graphics_settings_provider.dart';
 import '../../../core/location/user_location_service.dart';
 import '../../../core/localization/app_localizations.dart';
 import '../../../core/performance/performance_provider.dart';
 import '../../../core/privacy/privacy_dialog.dart';
+import '../../../core/router/app_router.dart';
 import '../../../core/theme/cyberpunk_colors.dart';
 import '../../../services/audio_service.dart';
 import '../widgets/navi_command_parser.dart';
@@ -120,39 +123,70 @@ class _NaviTerminalScreenState extends ConsumerState<NaviTerminalScreen> {
     switch (parseNaviCommand(display)) {
       case NaviExitCommand():
         _appendLine('', kind: _LineKind.navi);
-        _appendLine('  Jacking out. See you in the Wired.', kind: _LineKind.navi);
+        _appendLine('  Jacking out. See you in the Wired.',
+            kind: _LineKind.navi);
         _appendLine('', kind: _LineKind.navi);
         setState(() => _inputEnabled = false);
         Future<void>.delayed(const Duration(milliseconds: 900), () {
           if (mounted) Navigator.of(context).pop();
         });
 
+      case NaviDemoCommand():
+        _appendLine('  ...opening a sandbox layer. i\'ll be right there.',
+            kind: _LineKind.navi);
+        _appendLine('', kind: _LineKind.navi);
+        setState(() => _inputEnabled = false);
+        Future<void>.delayed(const Duration(milliseconds: 600), () {
+          if (!mounted) return;
+          context.push(Routes.demo).whenComplete(() {
+            if (!mounted) return;
+            setState(() => _inputEnabled = true);
+            _appendLine('  ...welcome back.', kind: _LineKind.navi);
+            _requestFocus();
+          });
+        });
+
       case NaviPrivacyCommand():
         PrivacyNoticeDialog.show(context);
-        _appendLine('  Opening ZERO_DATA_PRIVACY_POLICY modal...', kind: _LineKind.navi);
+        _appendLine('  Opening ZERO_DATA_PRIVACY_POLICY modal...',
+            kind: _LineKind.navi);
         _requestFocus();
 
       case NaviLocationCommand(:final query):
         if (query != null) {
           ref.read(userLocationProvider.notifier).setCountry(query).then((loc) {
             if (!mounted) return;
-            _appendLine('  LOCATION_SET :: ${loc.countryName} (${loc.countryCode})', kind: _LineKind.navi);
-            _appendLine('  CASUAL_IP    :: ${loc.casualIp}', kind: _LineKind.navi);
-            _appendLine('  GLOBE_PIN    :: LAT ${loc.lat.toStringAsFixed(2)}, LON ${loc.lon.toStringAsFixed(2)}', kind: _LineKind.navi);
-            _appendLine('  Origin node location updated for the Wired Matchmaking globe.', kind: _LineKind.navi);
+            _appendLine(
+                '  LOCATION_SET :: ${loc.countryName} (${loc.countryCode})',
+                kind: _LineKind.navi);
+            _appendLine('  CASUAL_IP    :: ${loc.casualIp}',
+                kind: _LineKind.navi);
+            _appendLine(
+                '  GLOBE_PIN    :: LAT ${loc.lat.toStringAsFixed(2)}, LON ${loc.lon.toStringAsFixed(2)}',
+                kind: _LineKind.navi);
+            _appendLine(
+                '  Origin node location updated for the Wired Matchmaking globe.',
+                kind: _LineKind.navi);
             _requestFocus();
           });
         } else {
           final current = ref.read(userLocationProvider).valueOrNull;
           if (current != null) {
             _appendLine('  CURRENT LOCATION:', kind: _LineKind.navi);
-            _appendLine('  • Country  : ${current.countryName} (${current.countryCode})', kind: _LineKind.navi);
-            _appendLine('  • Casual IP: ${current.casualIp}', kind: _LineKind.navi);
-            _appendLine('  • Globe Pin: LAT ${current.lat.toStringAsFixed(2)}, LON ${current.lon.toStringAsFixed(2)}', kind: _LineKind.navi);
+            _appendLine(
+                '  • Country  : ${current.countryName} (${current.countryCode})',
+                kind: _LineKind.navi);
+            _appendLine('  • Casual IP: ${current.casualIp}',
+                kind: _LineKind.navi);
+            _appendLine(
+                '  • Globe Pin: LAT ${current.lat.toStringAsFixed(2)}, LON ${current.lon.toStringAsFixed(2)}',
+                kind: _LineKind.navi);
           } else {
             _appendLine('  NO LOCATION CONFIGURED YET.', kind: _LineKind.navi);
           }
-          _appendLine('  Type [location <country>] to set origin location (e.g. location US, location Italy).', kind: _LineKind.navi);
+          _appendLine(
+              '  Type [location <country>] to set origin location (e.g. location US, location Italy).',
+              kind: _LineKind.navi);
           _requestFocus();
         }
 
@@ -160,14 +194,21 @@ class _NaviTerminalScreenState extends ConsumerState<NaviTerminalScreen> {
         if (code != null) {
           final lang = AppLanguage.fromCode(code);
           ref.read(localeProvider.notifier).setLanguage(lang);
-          _appendLine('  LANGUAGE_SET :: ${lang.label} (${lang.code})', kind: _LineKind.navi);
-          _appendLine('  UI strings updated to ${lang.nativeName}.', kind: _LineKind.navi);
+          _appendLine(
+            '  ${AppStrings.tr(lang, 'lang_switched')}${lang.label} (${lang.code})',
+            kind: _LineKind.navi,
+          );
+          _appendLine('  UI strings updated to ${lang.nativeName}.',
+              kind: _LineKind.navi);
         } else {
           _appendLine('  SUPPORTED LANGUAGES:', kind: _LineKind.navi);
           for (final l in AppLanguage.values) {
-            _appendLine('  • ${l.code.padRight(4)} — ${l.label} (${l.nativeName})', kind: _LineKind.navi);
+            _appendLine(
+                '  • ${l.code.padRight(4)} — ${l.label} (${l.nativeName})',
+                kind: _LineKind.navi);
           }
-          _appendLine('  Type [lang <code>] to switch language.', kind: _LineKind.navi);
+          _appendLine('  Type [lang <code>] to switch language.',
+              kind: _LineKind.navi);
         }
         _requestFocus();
 
@@ -175,15 +216,25 @@ class _NaviTerminalScreenState extends ConsumerState<NaviTerminalScreen> {
         if (modeCode != null) {
           final mode = PerformanceMode.fromCode(modeCode);
           ref.read(performanceModeProvider.notifier).setMode(mode);
-          _appendLine('  PERFORMANCE_MODE :: ${mode.label}', kind: _LineKind.navi);
+          _appendLine('  PERFORMANCE_MODE :: ${mode.label}',
+              kind: _LineKind.navi);
           _appendLine('  ${mode.description}', kind: _LineKind.navi);
         } else {
           final current = ref.read(performanceModeProvider);
-          _appendLine('  CURRENT PERFORMANCE MODE: ${current.label}', kind: _LineKind.navi);
-          _appendLine('  • high  — Full 60 FPS ambient pulse animations', kind: _LineKind.navi);
-          _appendLine('  • save  — Power-save static glow mode (0 FPS GPU idle)', kind: _LineKind.navi);
-          _appendLine('  Type [perf high] or [perf save] to toggle.', kind: _LineKind.navi);
+          _appendLine('  CURRENT PERFORMANCE MODE: ${current.label}',
+              kind: _LineKind.navi);
+          _appendLine('  • high  — Full 60 FPS ambient pulse animations',
+              kind: _LineKind.navi);
+          _appendLine(
+              '  • save  — Power-save static glow mode (0 FPS GPU idle)',
+              kind: _LineKind.navi);
+          _appendLine('  Type [perf high] or [perf save] to toggle.',
+              kind: _LineKind.navi);
         }
+        _requestFocus();
+
+      case NaviGfxCommand(:final subcommand, :final value):
+        _handleGfxCommand(subcommand, value);
         _requestFocus();
 
       case NaviStaticResponseCommand(:final lines):
@@ -203,6 +254,38 @@ class _NaviTerminalScreenState extends ConsumerState<NaviTerminalScreen> {
         _appendLine('', kind: _LineKind.navi);
         _requestFocus();
     }
+  }
+
+  /// NAVI can only switch between the built-in presets; per-preset tweaks
+  /// (bits, FX) live in the in-game DISPLAY_PRESETS dialog.
+  void _handleGfxCommand(String? sub, String? val) {
+    final notifier = ref.read(graphicsSettingsProvider.notifier);
+    final current = ref.read(graphicsSettingsProvider);
+
+    if (sub == null) {
+      _appendLine('  GRAPHICS_CONFIG :: ${current.worldStyle.title}',
+          kind: _LineKind.navi);
+      _appendLine('  • PRESET    : ${current.activePresetLabel}',
+          kind: _LineKind.navi);
+      _appendLine('  COMMANDS:', kind: _LineKind.navi);
+      _appendLine('  • gfx preset <retro|austerity>', kind: _LineKind.navi);
+      _appendLine(
+          '  Fine-tune a preset in-game from the board\'s preset button.',
+          kind: _LineKind.navi);
+      return;
+    }
+
+    // Accept both `gfx preset austerity` and the shorthand `gfx austerity`.
+    final target = sub == 'preset' ? val : sub;
+    if (target != null && notifier.applyPreset(target)) {
+      final next = ref.read(graphicsSettingsProvider);
+      _appendLine('  GFX_PRESET :: ${next.activePresetLabel}',
+          kind: _LineKind.navi);
+      return;
+    }
+
+    _appendLine('  ERR: Unknown preset. Use: gfx preset <retro|austerity>',
+        kind: _LineKind.navi);
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
@@ -409,7 +492,8 @@ class _InputRow extends StatelessWidget {
           Text(
             '> ',
             style: TextStyle(
-              color: CyberpunkColors.amber.withValues(alpha: enabled ? 0.90 : 0.30),
+              color: CyberpunkColors.amber
+                  .withValues(alpha: enabled ? 0.90 : 0.30),
               fontSize: 12,
               fontFamily: 'monospace',
               fontWeight: FontWeight.w700,
@@ -464,4 +548,3 @@ class _InputRow extends StatelessWidget {
     );
   }
 }
-

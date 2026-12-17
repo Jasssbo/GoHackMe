@@ -32,17 +32,6 @@ void main() {
       // Star point + 3 captures: 1 + 3 + 1 = 5.
       expect(Scorer.subnetsForPlacement(board9, const Position(2, 2), 3), 5);
     });
-
-    test('PlayerScore rankScore adds floor(subnets / 3) to areaScore', () {
-      const score = PlayerScore(
-        playerId: 'p1',
-        color: StoneColor.p1,
-        areaScore: 20,
-        totalSubnetsEarned: 11,
-        capturesTotal: 2,
-      );
-      expect(score.rankScore, 23);
-    });
   });
 
   group('GameState & GameMessage serialization', () {
@@ -150,6 +139,68 @@ void main() {
 
       final noPlayers = Map<String, dynamic>.from(valid)..['players'] = [];
       expect(() => GameState.fromJson(noPlayers), throwsFormatException);
+    });
+
+    test('Scorer omits hole intersections and respects hole-bounded enclosures', () {
+      // Corner (0,0) plus (1,0), (0,1), and courtyard holes at (1..2, 1..2):
+      // Placing p1 at (1,0) and (0,1) completely encloses (0,0) against board
+      // edges and the hole at (1,1), without counting hole intersections.
+      final holes = {
+        const Position(1, 1),
+        const Position(2, 1),
+        const Position(1, 2),
+        const Position(2, 2),
+      };
+      final board = Board(size: 9, holes: holes)
+          .place(const Position(1, 0), StoneColor.p1)
+          .place(const Position(0, 1), StoneColor.p1)
+          .place(const Position(8, 7), StoneColor.p2)
+          .place(const Position(7, 8), StoneColor.p2);
+
+      final regions = Scorer.territoryRegions(board);
+      for (final h in holes) {
+        expect(regions.containsKey(h), isFalse);
+      }
+      expect(regions[const Position(0, 0)], StoneColor.p1);
+      expect(regions[const Position(8, 8)], StoneColor.p2);
+
+      final scores = Scorer.areaScore(board);
+      expect(scores[StoneColor.p1], 3);
+      expect(scores[StoneColor.p2], 3);
+    });
+
+    test('GameState toJson/fromJson round-trips holes, supports omitted holes, and rejects overlapping stones', () {
+      final state = GameState.newGame(
+        players: const [
+          Player(id: 'p1', displayName: 'Alice'),
+          Player(id: 'p2', displayName: 'Bob'),
+        ],
+        boardSize: 9,
+      );
+      final encoded = state.toJson();
+      final boardMap = encoded['board'] as Map<String, dynamic>;
+      expect(boardMap.containsKey('holes'), isTrue);
+
+      final decoded = GameState.fromJson(encoded);
+      expect(decoded.board.holes, equals(state.board.holes));
+
+      // Backwards-compatible when 'holes' is omitted.
+      final legacyJson = Map<String, dynamic>.from(encoded)
+        ..['board'] = {
+          'size': 9,
+          'stones': <String, dynamic>{},
+        };
+      final legacyDecoded = GameState.fromJson(legacyJson);
+      expect(legacyDecoded.board.holes, isEmpty);
+
+      // Rejects stone overlapping a hole.
+      final overlapping = Map<String, dynamic>.from(encoded)
+        ..['board'] = {
+          'size': 9,
+          'holes': ['1,1'],
+          'stones': {'1,1': 'p1'},
+        };
+      expect(() => GameState.fromJson(overlapping), throwsFormatException);
     });
   });
 }

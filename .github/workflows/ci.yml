@@ -18,7 +18,7 @@ concurrency:
 jobs:
   # ── Zero-Data Privacy & Secret Hygiene ────────────────────────────────────
   privacy-audit:
-    name: "Privacy & secret hygiene"
+    name: "Privacy, secret & version hygiene"
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -26,6 +26,9 @@ jobs:
 
       - name: Run privacy & secret hygiene audit
         run: bash .agent/skills/privacy-and-release/scripts/privacy_audit.sh
+
+      - name: Test version-bump script & pre-commit hook
+        run: bash scripts/test_bump_version.sh
 
   # ── Audio Loudness & True-Peak Audit ──────────────────────────────────────
   audio-loudness:
@@ -55,10 +58,14 @@ jobs:
         with:
           sdk: stable
 
+      - name: Compute dependency-only pub cache key
+        id: pub-key
+        run: echo "hash=$(grep -vE '^version:' packages/go_engine/pubspec.yaml | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
-          key: pub-engine-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.yaml') }}
+          key: pub-engine-${{ runner.os }}-${{ steps.pub-key.outputs.hash }}
           restore-keys: pub-engine-${{ runner.os }}-
 
       - name: Verify pure-Dart purity (no dart:io, dart:ui, or flutter)
@@ -93,10 +100,14 @@ jobs:
         with:
           sdk: stable
 
+      - name: Compute dependency-only pub cache key
+        id: pub-key
+        run: echo "hash=$(sed '/^  go_engine:/,/^    version:/{/^    version:/d}' server/pubspec.lock | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
-          key: pub-server-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.yaml', 'server/pubspec.lock') }}
+          key: pub-server-${{ runner.os }}-${{ steps.pub-key.outputs.hash }}
           restore-keys: pub-server-${{ runner.os }}-
 
       - name: Install server dependencies
@@ -148,10 +159,14 @@ jobs:
           channel: stable
           cache: true      # cache Flutter SDK between runs
 
+      - name: Compute dependency-only pub cache key
+        id: pub-key
+        run: echo "hash=$(sed '/^  go_engine:/,/^    version:/{/^    version:/d}' app/pubspec.lock | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@v4
         with:
           path: ~/.pub-cache
-          key: pub-app-${{ runner.os }}-${{ hashFiles('packages/go_engine/pubspec.yaml', 'app/pubspec.lock') }}
+          key: pub-app-${{ runner.os }}-${{ steps.pub-key.outputs.hash }}
           restore-keys: pub-app-${{ runner.os }}-
 
       - name: Install dependencies

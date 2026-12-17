@@ -1,21 +1,5 @@
 import 'dart:io';
 
-/// Result of player location data.
-///
-/// [lat] and [lon] are the geographic coordinates of the player's self-reported
-/// country with jitter offset, ensuring no external IP pings are made.
-class GeoResult {
-  final double lat;
-  final double lon;
-  final String country;
-
-  const GeoResult({
-    required this.lat,
-    required this.lon,
-    required this.country,
-  });
-}
-
 /// Resolves the number of trusted reverse-proxy hops from environment variables.
 ///
 /// Priority:
@@ -75,7 +59,6 @@ String extractIp(
   HttpConnectionInfo? conn, {
   int? trustedProxyHops,
   bool? trustCloudflareHeaders,
-  bool? trustProxy,
 }) {
   final rawPeer = conn?.remoteAddress.address ?? '';
   final peerIp = rawPeer.isEmpty ? '' : _stripIpv6MappedPrefix(rawPeer);
@@ -85,21 +68,13 @@ String extractIp(
     return peerIp;
   }
 
-  final int hops;
-  if (trustedProxyHops != null) {
-    hops = trustedProxyHops;
-  } else if (trustProxy != null) {
-    hops = trustProxy ? 1 : 0;
-  } else {
-    hops = defaultTrustedProxyHops();
-  }
+  final hops = trustedProxyHops ?? defaultTrustedProxyHops();
 
   if (hops <= 0) {
     return peerIp;
   }
 
-  final trustCf = trustCloudflareHeaders ??
-      (trustProxy != null ? false : defaultTrustCloudflareHeaders());
+  final trustCf = trustCloudflareHeaders ?? defaultTrustCloudflareHeaders();
 
   // 1. Verified Cloudflare edge headers (when behind Cloudflare / Render).
   if (trustCf) {

@@ -48,7 +48,18 @@ android {
         applicationId = "io.github.jasssbo.gohackme"
         minSdk = flutter.minSdkVersion // API 21 required: CHANGE_WIFI_MULTICAST_STATE + Play Store 2025 policy
         targetSdk = 35 // Android 15 — required for new submissions from Aug 2025
-        versionCode = flutter.versionCode
+        val semverVersionCode: Int? = flutter.versionName
+            ?.split(".")
+            ?.take(3)
+            ?.map { it.filter(Char::isDigit).toIntOrNull() }
+            ?.let { parts ->
+                if (parts.size == 3 && parts.all { it != null }) {
+                    parts[0]!! * 10000 + parts[1]!! * 100 + parts[2]!!
+                } else {
+                    null
+                }
+            }
+        versionCode = if ((flutter.versionCode ?: 1) > 1) flutter.versionCode else (semverVersionCode ?: flutter.versionCode)
         versionName = flutter.versionName
     }
 

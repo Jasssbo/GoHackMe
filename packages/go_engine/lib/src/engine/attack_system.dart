@@ -12,7 +12,11 @@ class AttackSystem {
 
   /// Sentinel value for [ActiveEffect.turnsRemaining] that means "persist
   /// indefinitely until explicitly consumed" (used by [AttackType.knightseye]).
-  static const _kEffectPermanent = 999;
+  static const int permanentEffectTurns = 999;
+  static const _kEffectPermanent = permanentEffectTurns;
+
+  /// Wall-clock duration for [AttackType.psyche].
+  static const psycheDuration = AttackCard.psycheDuration;
 
   // ── Attack validation ─────────────────────────────────────────────────────
 
@@ -39,19 +43,27 @@ class AttackSystem {
       if (!state.players.any((p) => p.id == action.targetPlayerId)) {
         return 'TARGET_PLAYER_NOT_FOUND';
       }
+      // A MITM on an eliminated player would let the hijacker place their
+      // purged colour again; nothing else is worth attacking either.
+      if (state.isEliminated(action.targetPlayerId)) {
+        return 'TARGET_ELIMINATED';
+      }
     }
 
     // Sufficient subnets
     final card = AttackCard.forType(action.type);
     final available = state.subnetsOf(action.attackerPlayerId);
     if (available < card.subnetCost) {
-      return 'INSUFFICIENT_SUBNETS (need ${card.subnetCost}, have $available)';
+      return 'INSUFFICIENT_SUBNETS';
     }
 
     // Type-specific validation
     switch (action.type) {
       case AttackType.worm:
         if (action.targetPosition == null) return 'POSITION_REQUIRED';
+        if (state.board.isHole(action.targetPosition!)) {
+          return 'INTERSECTION_BLOCKED';
+        }
         if (!state.board.isInBounds(action.targetPosition!)) {
           return 'POSITION_OUT_OF_BOUNDS';
         }
@@ -78,6 +90,9 @@ class AttackSystem {
 
       case AttackType.knightseye:
         if (action.targetPosition == null) return 'POSITION_REQUIRED';
+        if (state.board.isHole(action.targetPosition!)) {
+          return 'INTERSECTION_BLOCKED';
+        }
         if (!state.board.isInBounds(action.targetPosition!)) {
           return 'POSITION_OUT_OF_BOUNDS';
         }
@@ -88,13 +103,15 @@ class AttackSystem {
         // after placement (skip KO – honeypot bypasses normal turn history).
         final honeypotColor =
             state.currentPlayerColor(action.attackerPlayerId);
+        // Bounds, holes and occupancy are checked above and KO is skipped,
+        // so the only remaining rejection is a suicidal trap placement.
         final suicideError = GoRules.validatePlacement(
           state.board,
           action.targetPosition!,
           honeypotColor,
           const [], // no KO check for honeypot
         );
-        if (suicideError != null) return 'HONEYPOT_INVALID: $suicideError';
+        if (suicideError != null) return 'HONEYPOT_WOULD_SUICIDE';
 
       case AttackType.mitm:
         // No stacking: reject if target already has an active mitm.
@@ -124,7 +141,11 @@ class AttackSystem {
   /// cost has already been deducted by the caller (i.e. [state] already
   /// reflects the reduced subnet count).  This keeps cost-deduction
   /// responsibility in [GameEngine.launchAttack] (SRP).
-  static GameState applyAttack(GameState state, AttackAction action) {
+  static GameState applyAttack(
+    GameState state,
+    AttackAction action, {
+    DateTime? now,
+  }) {
     // Subnet adjustments for effect-side transfers (e.g. spyware steal).
     final newSubnets = Map<String, int>.from(state.subnets);
     final newPatchShields = Map<String, int>.from(state.patchShields);
@@ -192,13 +213,21 @@ class AttackSystem {
         ));
 
       case AttackType.psyche:
-        // Create one timed effect per opponent (3 turns each).
+        // Time-based broadcast: 25 seconds for all opponents, unaffected by
+        // turn progression. Re-casting refreshes the 25s expiration cleanly.
+        final expiresAt = (now ?? DateTime.now()).toUtc().add(psycheDuration);
+        newEffects.removeWhere(
+          (e) =>
+              e.type == AttackType.psyche &&
+              e.targetPlayerId != action.attackerPlayerId,
+        );
         for (final player in state.players) {
           if (player.id == action.attackerPlayerId) continue;
           newEffects.add(ActiveEffect(
             type: AttackType.psyche,
             targetPlayerId: player.id,
-            turnsRemaining: 3,
+            turnsRemaining: 1,
+            expiresAt: expiresAt,
           ));
         }
     }
@@ -214,16 +243,35 @@ class AttackSystem {
 
   // ── Effect resolution on turn start ──────────────────────────────────────
 
+  /// Removes all time-based [ActiveEffect]s that have expired at [now].
+  static GameState pruneExpiredEffects(GameState state, {DateTime? now}) {
+    final effectiveNow = (now ?? DateTime.now()).toUtc();
+    final remaining = state.activeEffects
+        .where((e) => !e.isExpiredAt(effectiveNow))
+        .toList();
+    if (remaining.length == state.activeEffects.length) return state;
+    return state.copyWith(activeEffects: remaining);
+  }
+
   /// Called at the start of [playerId]'s turn to tick down and resolve
   /// any expiring effects.
   ///
   /// [knightseye] (honeypot) effects are excluded from ticking — they use
-  /// [_kEffectPermanent] as a sentinel and are consumed explicitly via
-  /// [consumeHoneypot].
-  static GameState tickEffectsForPlayer(GameState state, String playerId) {
+  /// [_kEffectPermanent] as a sentinel and are consumed when a stone is
+  /// placed on the trap (see `GameEngine`). [psyche] effects expire strictly by wall-clock
+  /// [ActiveEffect.expiresAt] and are never decremented by turn count.
+  static GameState tickEffectsForPlayer(
+    GameState state,
+    String playerId, {
+    DateTime? now,
+  }) {
+    final effectiveNow = (now ?? DateTime.now()).toUtc();
     final stillActive = <ActiveEffect>[];
 
     for (final effect in state.activeEffects) {
+      if (effect.isExpiredAt(effectiveNow)) {
+        continue;
+      }
       if (effect.targetPlayerId != playerId) {
         stillActive.add(effect);
         continue;
@@ -231,7 +279,9 @@ class AttackSystem {
       // knightseye (honeypot) effects are excluded from ticking —
       // they use _kEffectPermanent as a sentinel and are consumed
       // explicitly by the honeypot-explosion path.
-      if (effect.type == AttackType.knightseye) {
+      // psyche effects are strictly time-based (expiresAt) and never tick on turns.
+      if (effect.type == AttackType.knightseye ||
+          effect.type == AttackType.psyche) {
         stillActive.add(effect);
         continue;
       }
@@ -270,19 +320,5 @@ class AttackSystem {
             e.targetPlayerId == ownerId &&
             e.anchorPosition == pos,
       );
-
-  /// Removes the honeypot effect anchored at [pos] (owned by [ownerId]) and
-  /// returns the new state.  Call only after confirming [isHoneypot] is true.
-  static GameState consumeHoneypot(
-      GameState state, Position pos, String ownerId) {
-    final remaining = state.activeEffects
-        .where(
-          (e) => !(e.type == AttackType.knightseye &&
-              e.targetPlayerId == ownerId &&
-              e.anchorPosition == pos),
-        )
-        .toList();
-    return state.copyWith(activeEffects: remaining);
-  }
 }
 

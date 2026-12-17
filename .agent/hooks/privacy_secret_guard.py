@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
-"""Antigravity PreToolUse hook for GoHackMe.
+"""PreToolUse guard for GoHackMe agent file writes/edits.
 
-Enforces non-negotiable repository invariants before write_file / edit_file:
+Enforces non-negotiable repository invariants before an agent writes a file:
 1. Secret hygiene: blocks creating or editing signing keys, key.properties,
    .env files, secrets.dart, or Firebase config files.
 2. Zero-Data Privacy Protocol: blocks introducing third-party telemetry, ad SDKs,
    external IP geolocation APIs, runtime CDN font fetching, or hardcoded
    production server URLs into runtime source / build manifests.
+
+Patterns come from privacy_patterns.json (shared with privacy_audit.sh, which
+enforces the same rules in CI).
+
+Two hook payloads are understood:
+- Antigravity (.agent/hooks.json): {"toolCall": {"args": {...}}, "cwd": ...}
+  answered with {"decision": "allow" | "deny", "reason": ...}.
+- Claude Code (.claude/settings.json): {"tool_name": ..., "tool_input": {...}}
+  answered with hookSpecificOutput.permissionDecision = "deny" (silent allow).
+
+The guard fails open on unreadable input; CI's privacy_audit.sh is the backstop.
 """
 
 from __future__ import annotations
@@ -15,111 +26,155 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
-FORBIDDEN_SECRET_PATTERNS = [
-    re.compile(r"(^|/)key\.properties$", re.IGNORECASE),
-    re.compile(r"\.(keystore|jks)$", re.IGNORECASE),
-    re.compile(r"(^|/)\.env(\.[^/]+)?$", re.IGNORECASE),
-    re.compile(r"(^|/)secrets\.dart$", re.IGNORECASE),
-    re.compile(r"(^|/)google-services\.json$", re.IGNORECASE),
-    re.compile(r"(^|/)GoogleService-Info\.plist$", re.IGNORECASE),
-]
-
-RUNTIME_CODE_ROOTS = (
-    "app/lib/",
-    "app/android/",
-    "app/ios/",
-    "server/lib/",
-    "server/bin/",
-    "packages/go_engine/lib/",
-)
-
-RUNTIME_MANIFEST_SUFFIXES = (
-    "app/pubspec.yaml",
-    "server/pubspec.yaml",
-    "packages/go_engine/pubspec.yaml",
-)
-
-FORBIDDEN_PRIVACY_TOKENS = [
-    (re.compile(r"ipapi\.co", re.IGNORECASE), "External IP geolocation API (ipapi.co) violates Zero-Data Privacy Protocol"),
-    (re.compile(r"ip-api\.com", re.IGNORECASE), "External IP geolocation API (ip-api.com) violates Zero-Data Privacy Protocol"),
-    (re.compile(r"firebase_analytics|firebase_crashlytics|firebase-analytics|firebase-crashlytics", re.IGNORECASE), "Third-party telemetry SDK violates Zero-Data Privacy Protocol"),
-    (re.compile(r"google_mobile_ads|play-services-ads|facebook_app_events|appsflyer", re.IGNORECASE), "Advertising/tracking SDK violates Zero-Data Privacy Protocol"),
-    (re.compile(r"allowRuntimeFetching\s*=\s*true", re.IGNORECASE), "Enabling GoogleFonts runtime CDN fetching violates Zero-Data Privacy Protocol"),
-]
-
-HARDCODED_RENDER_URL = re.compile(r"https?://[A-Za-z0-9\-]+\.onrender\.com", re.IGNORECASE)
+HOOK_DIR = Path(__file__).resolve().parent
+REPO_ROOT = HOOK_DIR.parents[1]
+PATTERNS_FILE = HOOK_DIR / "privacy_patterns.json"
+BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 
-def allow() -> None:
-    print(json.dumps({"decision": "allow"}))
-    sys.exit(0)
+def load_patterns() -> dict:
+    data = json.loads(PATTERNS_FILE.read_text(encoding="utf-8"))
+    return {
+        "secret_paths": [re.compile(p, re.IGNORECASE) for p in data["secret_paths"]],
+        "runtime_roots": tuple(data["runtime_code_roots"]),
+        "runtime_manifests": tuple(data["runtime_manifests"]),
+        "tokens": [
+            (re.compile(t["pattern"], re.IGNORECASE), t["message"])
+            for t in data["forbidden_runtime_tokens"]
+        ],
+        "server_url": re.compile(data["hardcoded_server_url"], re.IGNORECASE),
+    }
 
 
-def deny(reason: str) -> None:
-    print(json.dumps({"decision": "deny", "reason": reason}))
-    sys.exit(0)
+class Responder:
+    """Formats allow/deny for whichever agent invoked the hook."""
+
+    def __init__(self, claude_code: bool) -> None:
+        self.claude_code = claude_code
+
+    def allow(self) -> None:
+        if not self.claude_code:
+            print(json.dumps({"decision": "allow"}))
+        sys.exit(0)
+
+    def deny(self, reason: str) -> None:
+        if self.claude_code:
+            print(json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason,
+                }
+            }))
+        else:
+            print(json.dumps({"decision": "deny", "reason": reason}))
+        sys.exit(0)
 
 
 def normalize_path(raw_path: str, cwd: str) -> str:
-    norm = raw_path.replace("\\", "/")
-    cwd_norm = cwd.replace("\\", "/").rstrip("/")
-    if cwd_norm and norm.startswith(cwd_norm + "/"):
-        return norm[len(cwd_norm) + 1 :]
-    return norm.lstrip("./")
+    candidate = Path(raw_path)
+    if not candidate.is_absolute():
+        candidate = Path(cwd) / candidate
+    resolved = candidate.resolve()
+    try:
+        return resolved.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
+def _collect(source: dict, keys: tuple[str, ...], parts: list[str]) -> None:
+    for key in keys:
+        val = source.get(key)
+        if isinstance(val, str) and val:
+            parts.append(val)
+
+
+def extract_target(payload: dict) -> tuple[bool, str, str]:
+    """Returns (is_claude_code, raw_path, written_content)."""
+    parts: list[str] = []
+    if isinstance(payload.get("tool_input"), dict):
+        args = payload["tool_input"]
+        raw_path = args.get("file_path") or args.get("notebook_path") or ""
+        _collect(args, ("content", "new_string", "new_source"), parts)
+        for item in args.get("edits") or []:
+            if isinstance(item, dict):
+                _collect(item, ("new_string",), parts)
+        return True, raw_path, "\n".join(parts)
+
+    args = (payload.get("toolCall") or {}).get("args") or {}
+    raw_path = (
+        args.get("Path") or args.get("path")
+        or args.get("TargetFile") or args.get("target_file") or ""
+    )
+    _collect(args, ("Content", "CodeContent", "Replacement", "ReplacementContent"), parts)
+    for list_key in ("Edits", "ReplacementChunks"):
+        for item in args.get(list_key) or []:
+            if isinstance(item, dict):
+                _collect(item, ("Replacement", "ReplacementContent"), parts)
+    return False, raw_path, "\n".join(parts)
+
+
+def strip_comments(content: str) -> str:
+    without_blocks = BLOCK_COMMENT_RE.sub("", content)
+    return "\n".join(
+        line for line in without_blocks.splitlines()
+        if not line.lstrip().startswith("//")
+    )
 
 
 def main() -> None:
     try:
         payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            raise ValueError("payload is not an object")
     except Exception:
-        allow()
+        Responder(claude_code=False).allow()
 
-    tool_call = payload.get("toolCall") or {}
-    args = tool_call.get("args") or {}
+    claude_code, raw_path, content = extract_target(payload)
+    respond = Responder(claude_code)
+
+    if not raw_path or not isinstance(raw_path, str):
+        respond.allow()
+
+    try:
+        patterns = load_patterns()
+    except Exception as exc:  # noqa: BLE001 - never wedge the agent on a bad config
+        print(f"privacy_secret_guard: cannot load {PATTERNS_FILE}: {exc}", file=sys.stderr)
+        respond.allow()
+
     cwd = payload.get("cwd") or os.getcwd()
-
-    raw_path = args.get("Path") or args.get("path") or ""
-    if not raw_path:
-        allow()
-
     rel_path = normalize_path(raw_path, cwd)
 
-    # 1. Secret file guard (allow explicit *.template files)
+    # 1. Secret file guard (explicit *.template files are allowed)
     if not rel_path.endswith(".template"):
-        for pattern in FORBIDDEN_SECRET_PATTERNS:
+        for pattern in patterns["secret_paths"]:
             if pattern.search(rel_path):
-                deny(
+                respond.deny(
                     f"Blocked write to sensitive secret file '{rel_path}'. "
                     "Secrets and signing credentials must never be committed or written by the agent."
                 )
 
-    content = args.get("Content") or args.get("Replacement") or ""
     if not content:
-        allow()
-
-    is_runtime_code = rel_path.startswith(RUNTIME_CODE_ROOTS) or rel_path.endswith(RUNTIME_MANIFEST_SUFFIXES)
+        respond.allow()
 
     # 2. Zero-Data Privacy guard on runtime code & manifests
-    if is_runtime_code:
-        for pattern, message in FORBIDDEN_PRIVACY_TOKENS:
+    if rel_path.startswith(patterns["runtime_roots"]) or rel_path.endswith(patterns["runtime_manifests"]):
+        for pattern, message in patterns["tokens"]:
             if pattern.search(content):
-                deny(f"{message} (detected in '{rel_path}').")
+                respond.deny(
+                    f"{message} violates the Zero-Data Privacy Protocol (detected in '{rel_path}')."
+                )
 
-    # 3. Hardcoded production server URL guard in AppConfig
-    if rel_path.endswith("app/lib/core/config/app_config.dart"):
-        # Only inspect non-comment lines so doc-comment examples stay allowed
-        code_lines = [
-            line for line in content.splitlines()
-            if not line.lstrip().startswith("//")
-        ]
-        if HARDCODED_RENDER_URL.search("\n".join(code_lines)):
-            deny(
-                "Do not hardcode a production Render URL in app_config.dart. "
-                "Inject WIRED_SERVER_URL via --dart-define."
-            )
+    # 3. Hardcoded production server URL guard across all of app/lib/
+    if rel_path.startswith("app/lib/") and patterns["server_url"].search(strip_comments(content)):
+        respond.deny(
+            f"Do not hardcode a production Render URL in '{rel_path}'. "
+            "Inject WIRED_SERVER_URL via --dart-define."
+        )
 
-    allow()
+    respond.allow()
 
 
 if __name__ == "__main__":

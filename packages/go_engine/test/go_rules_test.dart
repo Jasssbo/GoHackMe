@@ -186,21 +186,27 @@ void main() {
       });
 
       test('capture that saves placed stone is NOT suicide', () {
-        // p1 plays into an "eye" that captures the surrounding p2 stones,
-        // giving the placed stone liberties (legal move, not suicide).
-        var board = Board(size: 9)
-            .place(const Position(0, 0), StoneColor.p2)
-            .place(const Position(1, 0), StoneColor.p1)
-            .place(const Position(0, 1), StoneColor.p1);
-        // p1 at (0,0) would capture the p2 stone and get liberties → legal
+        // p2 stones at (1,0) and (0,1) have (0,0) as their only liberty
+        // because p1 surrounds them at (2,0), (1,1), and (0,2).
+        // Playing p1 at (0,0) has zero empty neighbours initially, but
+        // captures both p2 stones and gains liberties → legal move.
+        final board = Board(size: 9)
+            .place(const Position(1, 0), StoneColor.p2)
+            .place(const Position(0, 1), StoneColor.p2)
+            .place(const Position(2, 0), StoneColor.p1)
+            .place(const Position(1, 1), StoneColor.p1)
+            .place(const Position(0, 2), StoneColor.p1);
         final error = GoRules.validatePlacement(
           board,
-          const Position(0, 0), // overwrite: wait, that position has p2
+          const Position(0, 0),
           StoneColor.p1,
-          [],
+          const [],
         );
-        // Actually (0,0) is occupied by p2, so INTERSECTION_OCCUPIED
-        expect(error, 'INTERSECTION_OCCUPIED');
+        expect(error, isNull);
+        final (after, captured) =
+            GoRules.applyPlacement(board, const Position(0, 0), StoneColor.p1);
+        expect(captured, {const Position(1, 0), const Position(0, 1)});
+        expect(after.at(const Position(0, 0)), StoneColor.p1);
       });
     });
   });
@@ -278,6 +284,80 @@ void main() {
       final scores = Scorer.areaScore(board);
       // The entire rest of the board borders both edges (no stone) – neutral
       expect(scores[StoneColor.p1], greaterThanOrEqualTo(1)); // at least stone itself
+    });
+  });
+
+  // ── Territory holes ──────────────────────────────────────────────────────
+  group('Territory holes', () {
+    test('standardTerritoryHoles and courtyardCentersFor handle 9, 13, 19, and unsupported sizes', () {
+      final holes9 = Board.standardTerritoryHoles(9);
+      expect(holes9.length, 8);
+      expect(holes9.contains(const Position(1, 1)), isTrue);
+      expect(holes9.contains(const Position(2, 2)), isTrue);
+      expect(holes9.contains(const Position(6, 6)), isTrue);
+      expect(holes9.contains(const Position(7, 7)), isTrue);
+
+      expect(Board.standardTerritoryHoles(13).length, 8);
+      expect(Board.standardTerritoryHoles(19).length, 8);
+      expect(Board.standardTerritoryHoles(5), isEmpty);
+
+      final board9 = Board(size: 9, holes: holes9);
+      final centers = Board.courtyardCentersFor(board9);
+      expect(centers.length, 2);
+      expect(centers[0].x, closeTo(1.5, 1e-9));
+      expect(centers[0].y, closeTo(1.5, 1e-9));
+      expect(centers[1].x, closeTo(6.5, 1e-9));
+      expect(centers[1].y, closeTo(6.5, 1e-9));
+    });
+
+    test('validatePlacement returns INTERSECTION_BLOCKED on a hole', () {
+      final board = Board(
+        size: 9,
+        holes: Board.standardTerritoryHoles(9),
+      );
+      expect(
+        GoRules.validatePlacement(
+          board,
+          const Position(1, 1),
+          StoneColor.p1,
+          const [],
+        ),
+        'INTERSECTION_BLOCKED',
+      );
+    });
+
+    test('stone adjacent to a hole has 3 liberties and can be captured against the hole edge', () {
+      final holes = Board.standardTerritoryHoles(9);
+      // (3,1) borders hole (2,1) on the west, leaving 3 playable liberties:
+      // (4,1), (3,0), (3,2).
+      var board = Board(size: 9, holes: holes)
+          .place(const Position(3, 1), StoneColor.p1);
+      final group = GoRules.findGroup(board, const Position(3, 1));
+      expect(GoRules.libertiesOf(board, group).length, 3);
+
+      // Surround the 3 playable liberties with p2 stones to capture (3,1).
+      board = board
+          .place(const Position(4, 1), StoneColor.p2)
+          .place(const Position(3, 0), StoneColor.p2);
+      final (afterCapture, captured) =
+          GoRules.applyPlacement(board, const Position(3, 2), StoneColor.p2);
+      expect(captured, {const Position(3, 1)});
+      expect(afterCapture.at(const Position(3, 1)), isNull);
+    });
+
+    test('Board.place and Board.remove preserve holes and equality reflects holes', () {
+      final holes = Board.standardTerritoryHoles(9);
+      final b1 = Board(size: 9, holes: holes);
+      final b2 = Board(size: 9);
+      expect(b1 == b2, isFalse);
+
+      final placed = b1.place(const Position(4, 4), StoneColor.p1);
+      expect(placed.holes, equals(holes));
+
+      final removed = placed.remove({const Position(4, 4)});
+      expect(removed.holes, equals(holes));
+      expect(removed == b1, isTrue);
+      expect(removed.hashCode, b1.hashCode);
     });
   });
 }

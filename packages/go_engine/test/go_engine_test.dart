@@ -98,20 +98,33 @@ void main() {
       expect(newState.board.at(const Position(4, 4)), StoneColor.p2);
     });
 
-    test('KNIGHTS_EYE plants a trap effect', () {
+      test('KNIGHTS_EYE plants a trap effect', () {
       final result = GameEngine.launchAttack(
         state,
         const AttackAction(
           type: AttackType.knightseye,
           attackerPlayerId: 'p1',
           targetPlayerId: 'p1',
-          targetPosition: Position(2, 2),
+          targetPosition: Position(3, 2),
         ),
       );
       expect(result, isA<ActionSuccess>());
       final newState = (result as ActionSuccess).newState;
-      expect(newState.board.at(const Position(2, 2)), StoneColor.p1);
-      expect(AttackSystem.isHoneypot(newState, const Position(2, 2), 'p1'), isTrue);
+      expect(newState.board.at(const Position(3, 2)), StoneColor.p1);
+      expect(AttackSystem.isHoneypot(newState, const Position(3, 2), 'p1'), isTrue);
+    });
+
+    test('sequenceId increments by +1 per action and on forfeitToScoring', () {
+      final move = GameEngine.placeStone(state, 'p1', const Position(4, 4))
+          as ActionSuccess;
+      expect(move.newState.sequenceId, state.sequenceId + 1);
+
+      final pass = GameEngine.pass(move.newState, 'p2') as ActionSuccess;
+      expect(pass.newState.sequenceId, move.newState.sequenceId + 1);
+
+      final forfeit = GameEngine.forfeitToScoring(pass.newState);
+      expect(forfeit.newState.phase, GamePhase.scoring);
+      expect(forfeit.newState.sequenceId, pass.newState.sequenceId + 1);
     });
   });
 }

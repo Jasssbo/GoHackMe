@@ -67,21 +67,6 @@ class PlayerPassedEvent extends GameEvent {
   const PlayerPassedEvent({required this.playerId});
 }
 
-// ── Turn advance ──────────────────────────────────────────────────────────
-
-/// The active player changed.
-///
-/// [turnNumber] is the new turn number (matches [GameState.turnNumber]).
-class TurnAdvancedEvent extends GameEvent {
-  final String newCurrentPlayerId;
-  final int turnNumber;
-
-  const TurnAdvancedEvent({
-    required this.newCurrentPlayerId,
-    required this.turnNumber,
-  });
-}
-
 // ── Attack ────────────────────────────────────────────────────────────────
 
 /// An attack was validated and applied (or blocked by PATCH).
@@ -104,12 +89,6 @@ class AttackLaunchedEvent extends GameEvent {
 
 // ── Auto-effects ──────────────────────────────────────────────────────────
 
-/// A player was auto-skipped because of an active DDOS effect.
-class DdosSkipEvent extends GameEvent {
-  final String skippedPlayerId;
-  const DdosSkipEvent({required this.skippedPlayerId});
-}
-
 /// A BACKDOOR hijack became active: [hijackerPlayerId] now controls
 /// [victimPlayerId]'s next stone placement.
 class HijackActivatedEvent extends GameEvent {
@@ -130,4 +109,22 @@ class HijackActivatedEvent extends GameEvent {
 class GameOverEvent extends GameEvent {
   final Map<StoneColor, int> scores;
   const GameOverEvent({required this.scores});
+}
+
+// ── Elimination ───────────────────────────────────────────────────────────
+
+/// [playerId] stayed offline past their reconnect grace and left the match.
+///
+/// [purged] holds the positions of their stones that were removed from the
+/// board (empty when the stones were kept, e.g. a 2-player forfeit).
+class PlayerEliminatedEvent extends GameEvent {
+  final String playerId;
+  final StoneColor color;
+  final Set<Position> purged;
+
+  const PlayerEliminatedEvent({
+    required this.playerId,
+    required this.color,
+    required this.purged,
+  });
 }

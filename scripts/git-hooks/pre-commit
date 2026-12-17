@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Tracked git pre-commit hook for GoHackMe.
+# Ensures every commit after HEAD advances the patch version (+0.0.1) if it
+# still matches HEAD, and keeps all 7 version-synced files staged together.
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+  exit 0
+fi
+
+HEAD_FULL="$(git show "HEAD:app/pubspec.yaml" 2>/dev/null | grep -E '^version:' | awk '{print $2}' || true)"
+HEAD_VER="${HEAD_FULL%%+*}"
+if [[ -z "$HEAD_VER" ]]; then
+  exit 0
+fi
+
+WT_FULL="$(grep -E '^version:' "$REPO_ROOT/app/pubspec.yaml" | awk '{print $2}')"
+WT_VER="${WT_FULL%%+*}"
+
+if [[ "$WT_VER" == "$HEAD_VER" ]]; then
+  bash "$REPO_ROOT/scripts/bump_version.sh" --if-needed
+  WT_FULL="$(grep -E '^version:' "$REPO_ROOT/app/pubspec.yaml" | awk '{print $2}')"
+  WT_VER="${WT_FULL%%+*}"
+fi
+
+INDEX_FULL="$(git show ":app/pubspec.yaml" 2>/dev/null | grep -E '^version:' | awk '{print $2}' || true)"
+INDEX_VER="${INDEX_FULL%%+*}"
+
+if [[ "$INDEX_VER" != "$WT_VER" ]]; then
+  # Verify README.md and auth_screen.dart do not contain unrelated unstaged edits
+  # before auto-staging the 7 version-synced files.
+  python3 - "$WT_VER" <<'PY'
+import pathlib
+import re
+import subprocess
+import sys
+
+wt_ver = sys.argv[1]
+checks = [
+    ("app/lib/features/auth/screens/auth_screen.dart", re.compile(r"v\d+\.\d+\.\d+-β"), f"v{wt_ver}-β"),
+    ("README.md", re.compile(r"`v\d+\.\d+\.\d+`"), f"`v{wt_ver}`"),
+]
+
+for rel_path, pattern, replacement in checks:
+    wt_path = pathlib.Path(rel_path)
+    if not wt_path.is_file():
+        continue
+    res = subprocess.run(["git", "show", f":{rel_path}"], capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        continue
+    index_text = res.stdout
+    wt_text = wt_path.read_text(encoding="utf-8")
+    if index_text == wt_text:
+        continue
+    if rel_path == "README.md":
+        lines = index_text.splitlines(keepends=True)
+        if lines:
+            lines[0] = pattern.sub(replacement, lines[0], count=1)
+        expected = "".join(lines)
+    else:
+        expected = pattern.sub(replacement, index_text)
+    if expected != wt_text:
+        print(
+            f"ERROR: '{rel_path}' has both a version bump and other unstaged edits.\n"
+            f"Stage the version bump in '{rel_path}' (e.g. `git add -p {rel_path}`) before committing.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+PY
+
+  VERSION_FILES=(
+    packages/go_engine/pubspec.yaml
+    server/pubspec.yaml
+    app/pubspec.yaml
+    app/pubspec.lock
+    server/pubspec.lock
+    app/lib/features/auth/screens/auth_screen.dart
+    README.md
+  )
+  TO_STAGE=()
+  for f in "${VERSION_FILES[@]}"; do
+    if [[ -f "$REPO_ROOT/$f" ]]; then
+      TO_STAGE+=("$f")
+    fi
+  done
+  if [[ ${#TO_STAGE[@]} -gt 0 ]]; then
+    git add "${TO_STAGE[@]}"
+  fi
+fi

@@ -8,6 +8,8 @@ build/
 # ── IDE / Editor ──────────────────────────────────────────────
 .idea/
 .vscode/
+# Claude Code per-user overrides (the shared .claude/settings.json IS tracked)
+.claude/settings.local.json
 *.iml
 *.ipr
 *.iws
@@ -45,3 +47,12 @@ __pycache__/
 \# Code Citations.md
 critical_items_roadmap.md
 publishing_readiness_analysis.md
+# ── Local scratchpads / planning notes (kept on disk, not tracked) ──
+MUST.md
+FUTURE.md
+implementation_plan-demo.md
+Icon.jpg
+PRE_RELEASE_AUDIT*.md
+.agent/plans/
+visual_concepts/
+CODE_QUALITY_AUDIT.md

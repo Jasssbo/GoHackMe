@@ -1,12 +1,11 @@
-import 'dart:convert';
+import 'dart:collection';
 import 'dart:io';
-import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:shelf/shelf.dart';
 
 import 'geo_service.dart';
 import 'room_manager.dart';
+import 'server_support.dart';
 
 /// Default per-IP HTTP rate limit (OWASP A04 — Resource Exhaustion).
 /// Sized at 120 req/min so up to ~20 concurrent lobby browsers behind a shared
@@ -69,27 +68,23 @@ Middleware httpRateLimitMiddleware({
   int maxTrackedIps = kMaxTrackedIps,
   int? trustedProxyHops,
   bool? trustCloudflareHeaders,
-  bool? trustProxy,
 }) {
   final nowFn = clock ?? DateTime.now;
-  final counters = <String, List<DateTime>>{};
-  final rng = Random.secure();
-  final ipHashKey = List<int>.generate(32, (_) => rng.nextInt(256));
+  // Timestamps are appended in arrival order, so each queue stays sorted and
+  // expired entries are always at the front.
+  final counters = <String, Queue<DateTime>>{};
+  final ipHashKey = newEphemeralSecret();
   var requestCounter = 0;
 
-  String hashIp(String raw) {
-    final source = raw.isNotEmpty ? raw : 'unknown';
-    return Hmac(sha256, ipHashKey)
-        .convert(utf8.encode(source))
-        .bytes
-        .take(8)
-        .map((b) => b.toRadixString(16).padLeft(2, '0'))
-        .join();
+  void dropExpired(Queue<DateTime> timestamps, DateTime now) {
+    while (timestamps.isNotEmpty && now.difference(timestamps.first) > window) {
+      timestamps.removeFirst();
+    }
   }
 
   void sweepExpired(DateTime now) {
     counters.removeWhere((_, timestamps) {
-      timestamps.removeWhere((t) => now.difference(t) > window);
+      dropExpired(timestamps, now);
       return timestamps.isEmpty;
     });
   }
@@ -109,9 +104,8 @@ Middleware httpRateLimitMiddleware({
           connInfo,
           trustedProxyHops: trustedProxyHops,
           trustCloudflareHeaders: trustCloudflareHeaders,
-          trustProxy: trustProxy,
         );
-        final ip = hashIp(rawIp);
+        final ip = ephemeralIpKey(ipHashKey, rawIp);
 
         final now = nowFn();
 
@@ -123,7 +117,7 @@ Middleware httpRateLimitMiddleware({
 
         final existing = counters[ip];
         if (existing != null) {
-          existing.removeWhere((t) => now.difference(t) > window);
+          dropExpired(existing, now);
           if (existing.isEmpty) {
             counters.remove(ip);
           } else if (existing.length >= maxRequests) {
@@ -146,7 +140,7 @@ Middleware httpRateLimitMiddleware({
             counters.remove(counters.keys.first);
           }
         }
-        counters.putIfAbsent(ip, () => <DateTime>[]).add(now);
+        counters.putIfAbsent(ip, Queue<DateTime>.new).add(now);
         return innerHandler(request);
       };
 }

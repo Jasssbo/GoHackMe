@@ -28,13 +28,16 @@ enum AttackType {
   /// and all adjacent empty intersections for the owner.
   knightseye,
 
-  /// PSYCHE.sh – for the next 3 of each opponent's turns they must act
-  /// within 5 seconds or their turn is auto-skipped.
+  /// PSYCHE.sh – for 25 seconds, all opponents must act within 5 seconds
+  /// or their turn is auto-skipped. Bypasses PATCH shields.
   psyche,
 }
 
 /// Static metadata for each [AttackType].
 class AttackCard {
+  /// Duration of the time-based [AttackType.psyche] pressure window.
+  static const psycheDuration = Duration(seconds: 25);
+
   final AttackType type;
   final int subnetCost;
   final String terminalName; // e.g. "DDOS.sh"
@@ -59,7 +62,8 @@ class AttackCard {
       type: AttackType.patch,
       subnetCost: 3,
       terminalName: 'PATCH.sh',
-      description: 'Apply security patch. Block next incoming attack. Stacks.',
+      description:
+          'Apply security patch. Block next incoming attack (except PSYCHE). Stacks.',
     ),
     AttackCard(
       type: AttackType.worm,
@@ -95,7 +99,8 @@ class AttackCard {
       type: AttackType.psyche,
       subnetCost: 10,
       terminalName: 'PSYCHE.sh',
-      description: 'Initiate countdown. All enemies must act within 5s for 3 turns or be auto-skipped.',
+      description:
+          'Initiate countdown. For 25s all enemies must act within 5s or be auto-skipped. Bypasses PATCH.',
     ),
   ];
 
@@ -173,23 +178,28 @@ class ActiveEffect {
   /// target / trap intersection.
   final Position? anchorPosition;
 
-  /// For [backdoor] effects: the player who launched the hijack.
-  final String? hijackedByPlayerId;
+  /// Optional UTC expiration timestamp for time-based effects (such as [AttackType.psyche]).
+  final DateTime? expiresAt;
 
   const ActiveEffect({
     required this.type,
     required this.targetPlayerId,
     required this.turnsRemaining,
     this.anchorPosition,
-    this.hijackedByPlayerId,
+    this.expiresAt,
   });
+
+  /// Returns true when this effect has a wall-clock [expiresAt] that is at or
+  /// before [now] (compared in UTC).
+  bool isExpiredAt(DateTime now) =>
+      expiresAt != null && !expiresAt!.isAfter(now.toUtc());
 
   ActiveEffect withTurnsRemaining(int turns) => ActiveEffect(
         type: type,
         targetPlayerId: targetPlayerId,
         turnsRemaining: turns,
         anchorPosition: anchorPosition,
-        hijackedByPlayerId: hijackedByPlayerId,
+        expiresAt: expiresAt,
       );
 
   Map<String, dynamic> toJson() => {
@@ -201,8 +211,8 @@ class ActiveEffect {
             'x': anchorPosition!.x,
             'y': anchorPosition!.y,
           },
-        if (hijackedByPlayerId != null)
-          'hijackedByPlayerId': hijackedByPlayerId,
+        if (expiresAt != null)
+          'expiresAt': expiresAt!.toUtc().millisecondsSinceEpoch,
       };
 
   factory ActiveEffect.fromJson(Map<String, dynamic> json) {
@@ -213,12 +223,16 @@ class ActiveEffect {
       final y = rawAnchor['y'];
       if (x is int && y is int) anchorPosition = Position(x, y);
     }
+    final rawExpires = json['expiresAt'];
+    final expiresAt = rawExpires is int
+        ? DateTime.fromMillisecondsSinceEpoch(rawExpires, isUtc: true)
+        : null;
     return ActiveEffect(
       type: AttackType.values.byName(json['type'] as String),
       targetPlayerId: json['targetPlayerId'] as String,
       turnsRemaining: json['turnsRemaining'] as int,
       anchorPosition: anchorPosition,
-      hijackedByPlayerId: json['hijackedByPlayerId'] as String?,
+      expiresAt: expiresAt,
     );
   }
 }

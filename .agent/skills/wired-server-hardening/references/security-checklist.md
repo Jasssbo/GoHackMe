@@ -8,7 +8,7 @@
 | Per-IP WS connections | `ws_handler.dart` (`_kMaxConnectionsPerIp`) | `12` / ephemeral IP hash | `TOO_MANY_CONNECTIONS` + close |
 | Per-IP room creation | `ws_handler.dart` (`_kMaxRoomsPerIp`) | `5` rooms / ephemeral IP hash | `TOO_MANY_ROOMS` |
 | Active rooms cap | `room_manager.dart` (`_kDefaultMaxRooms`) | `50` rooms | `SERVER_FULL` + close |
-| Inactive room reap | `room_manager.dart` (`_kRoomTimeout`) | `2` hours | Room disposed & evicted |
+| Inactive room reap | `room_manager.dart` (`_kRoomTimeout`, `_kSweepInterval`) | `2` hours idle, swept every `5` min | `GameRoom.close()` + evicted |
 | WS message size | `ws_handler.dart` (`_kMaxMessageBytes`) | `65536` bytes (64 KB) | `MESSAGE_TOO_LARGE` + close |
 | WS message burst | `ws_handler.dart` (`_kRateLimitPerSecond`) | `20` msg/s | `RATE_LIMITED` + close |
 | WS chat flood & UGC filter | `ws_handler.dart` / `chat_filter.dart` | `100` msgs / 5 min + term mask | `CHAT_RATE_LIMITED` / `***` |
@@ -22,5 +22,6 @@
 | Host-only `restoreGame` | `game_room.dart` (`restoreFromSave`) | Host identity + state bounds | `NOT_HOST` / `INVALID_RESTORE_STATE` |
 | Identity binding | `ws_handler.dart` | Always uses `connectedPlayerId` | Prevents spoofing |
 | Mid-game reconnect auth | `game_room.dart` (`_reconnectTokens`) | Per-player `Random.secure()` token | `INVALID_RECONNECT_TOKEN` |
-| Zero raw IP logging | `ws_handler.dart` / `http_middleware.dart` | Per-boot `Random.secure()` HMAC-SHA256 | Never logs/stores plaintext IPs |
+| Reconnect grace | `room_turn_controller.dart` (`defaultReconnectGrace`) | `45` s, then forfeit (2 players) or purge (3–4) | `playerLeft` `TIMED_OUT`; rejoin → `PLAYER_ELIMINATED` |
+| Zero raw IP logging | `server_support.dart` (`ephemeralIpKey`) | Per-boot `Random.secure()` HMAC-SHA256 | Never logs/stores plaintext IPs |
 | Container privilege | `Dockerfile` (`USER gohackme`) | Non-root UID `10001` | Drops UID 0 in runtime image |

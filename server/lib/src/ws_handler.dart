@@ -1,9 +1,6 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 
-import 'package:crypto/crypto.dart';
 import 'package:go_engine/go_engine.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_web_socket/shelf_web_socket.dart';
@@ -13,6 +10,7 @@ import 'chat_filter.dart';
 import 'game_room.dart';
 import 'geo_service.dart';
 import 'room_manager.dart';
+import 'server_support.dart';
 
 /// Shelf handler that upgrades HTTP connections to WebSockets and routes
 /// incoming [GameMessage]s to the appropriate [GameRoom].
@@ -60,22 +58,6 @@ const _kMaxConnectionsPerIp = 12;
 /// Prevents a single source from exhausting [RoomManager.maxRooms].
 const _kMaxRoomsPerIp = 5;
 
-void _log(String tag, String msg) {
-  final ts = DateTime.now().toUtc().toIso8601String();
-  print('[$ts][$tag] $msg');
-}
-
-/// Computes a non-reversible, per-process ephemeral client identifier from a
-/// raw IP address so raw IPs are never persisted in logs or long-lived maps.
-String _ephemeralIpKey(List<int> secretKey, String rawIp) {
-  final source = rawIp.isNotEmpty ? rawIp : 'unknown';
-  final mac = Hmac(sha256, secretKey).convert(utf8.encode(source));
-  return mac.bytes
-      .take(8)
-      .map((b) => b.toRadixString(16).padLeft(2, '0'))
-      .join();
-}
-
 Handler buildWsHandler(
   RoomManager roomManager, {
   int maxConnections = _kMaxConnections,
@@ -86,8 +68,7 @@ Handler buildWsHandler(
 }) {
   var activeConnections = 0;
   final connectionsPerIp = <String, int>{};
-  final rng = Random.secure();
-  final ipHashKey = List<int>.generate(32, (_) => rng.nextInt(256));
+  final ipHashKey = newEphemeralSecret();
 
   return (Request request) {
     // Extract client IP transiently before upgrading, then immediately hash it
@@ -98,13 +79,13 @@ Handler buildWsHandler(
       trustedProxyHops: trustedProxyHops,
       trustCloudflareHeaders: trustCloudflareHeaders,
     );
-    final ipKey = _ephemeralIpKey(ipHashKey, rawIp);
+    final ipKey = ephemeralIpKey(ipHashKey, rawIp);
     final shortTag = ipKey.substring(0, 8);
 
     return webSocketHandler((WebSocketChannel channel, String? protocol) {
       // Reject the upgrade immediately if we are at global capacity.
       if (activeConnections >= maxConnections) {
-        _log('ws', 'rejected connection — SERVER_FULL ($activeConnections/$maxConnections)');
+        serverLog('ws', 'rejected connection — SERVER_FULL ($activeConnections/$maxConnections)');
         channel.sink.add(
           GameMessage.error(reason: 'SERVER_FULL').toJsonString(),
         );
@@ -115,7 +96,7 @@ Handler buildWsHandler(
       // Reject if this IP already holds too many concurrent sockets.
       final ipConnCount = connectionsPerIp[ipKey] ?? 0;
       if (ipConnCount >= maxConnectionsPerIp) {
-        _log('ws', 'rejected connection — TOO_MANY_CONNECTIONS client=$shortTag ($ipConnCount/$maxConnectionsPerIp)');
+        serverLog('ws', 'rejected connection — TOO_MANY_CONNECTIONS client=$shortTag ($ipConnCount/$maxConnectionsPerIp)');
         channel.sink.add(
           GameMessage.error(reason: 'TOO_MANY_CONNECTIONS').toJsonString(),
         );
@@ -125,7 +106,7 @@ Handler buildWsHandler(
 
       activeConnections++;
       connectionsPerIp[ipKey] = ipConnCount + 1;
-      _log('ws', 'client connected (active: $activeConnections)');
+      serverLog('ws', 'client connected (active: $activeConnections)');
 
     String? connectedPlayerId;
     String? connectedRoomId;
@@ -160,19 +141,19 @@ Handler buildWsHandler(
         connectionsPerIp[ipKey] = remainingForIp;
       }
       if (connectedRoomId != null && connectedPlayerId != null) {
-        _log('ws', 'disconnected: player=$connectedPlayerId room=$connectedRoomId (active: $activeConnections)');
+        serverLog('ws', 'disconnected: player=$connectedPlayerId room=$connectedRoomId (active: $activeConnections)');
         roomManager.getRoom(connectedRoomId!)?.removePlayer(connectedPlayerId!);
         connectedRoomId = null;
         connectedPlayerId = null;
       } else {
-        _log('ws', 'anonymous client disconnected (active: $activeConnections)');
+        serverLog('ws', 'anonymous client disconnected (active: $activeConnections)');
       }
     }
 
     pingTimer = Timer.periodic(_kPingInterval, (_) {
       missedPongs++;
       if (missedPongs > _kMaxMissedPongs) {
-        _log('ws', 'no pong from ${connectedPlayerId ?? "unknown"} — closing stale connection');
+        serverLog('ws', 'no pong from ${connectedPlayerId ?? "unknown"} — closing stale connection');
         cleanup();
         channel.sink.close();
         return;
@@ -187,7 +168,7 @@ Handler buildWsHandler(
 
         // ── Size guard ─────────────────────────────────────────────────────
         if (raw.length > _kMaxMessageBytes) {
-          _log('ws', 'MESSAGE_TOO_LARGE from ${connectedPlayerId ?? "unknown"} (${raw.length} bytes) — closing');
+          serverLog('ws', 'MESSAGE_TOO_LARGE from ${connectedPlayerId ?? "unknown"} (${raw.length} bytes) — closing');
           channel.sink.add(
             GameMessage.error(reason: 'MESSAGE_TOO_LARGE').toJsonString(),
           );
@@ -203,7 +184,7 @@ Handler buildWsHandler(
         }
         msgCount++;
         if (msgCount > _kRateLimitPerSecond) {
-          _log('ws', 'RATE_LIMITED ${connectedPlayerId ?? "unknown"} ($msgCount msg/s) — closing');
+          serverLog('ws', 'RATE_LIMITED ${connectedPlayerId ?? "unknown"} ($msgCount msg/s) — closing');
           channel.sink.add(
             GameMessage.error(reason: 'RATE_LIMITED').toJsonString(),
           );
@@ -279,7 +260,7 @@ Handler buildWsHandler(
           // exhaust RoomManager.maxRooms.
           if (roomManager.getRoom(roomId) == null &&
               roomManager.roomCountForOwner(ipKey) >= maxRoomsPerIp) {
-            _log('ws', 'rejected room creation — TOO_MANY_ROOMS client=$shortTag');
+            serverLog('ws', 'rejected room creation — TOO_MANY_ROOMS client=$shortTag');
             channel.sink.add(
               GameMessage.error(reason: 'TOO_MANY_ROOMS').toJsonString(),
             );
@@ -322,7 +303,7 @@ Handler buildWsHandler(
 
           connectedPlayerId = playerId;
           connectedRoomId = roomId;
-          _log('ws', 'joined: player=$playerId name="$sanitisedName" room=$roomId');
+          serverLog('ws', 'joined: player=$playerId name="$sanitisedName" room=$roomId');
 
           // If this player is the first to join (becomes the host), extract their
           // client-reported location to show a globe pin (no third-party IP pings).
@@ -370,10 +351,10 @@ Handler buildWsHandler(
         // ── Host early-start ───────────────────────────────────────────────
         if (message.type == MessageType.startGame) {
           // Only the room host (first player to join) may trigger an early start.
-          _log('ws', 'forceStart requested by player=$connectedPlayerId room=$connectedRoomId');
+          serverLog('ws', 'forceStart requested by player=$connectedPlayerId room=$connectedRoomId');
           final err = room.forceStart(requesterId: connectedPlayerId!);
           if (err != null) {
-            _log('ws', 'forceStart denied: $err');
+            serverLog('ws', 'forceStart denied: $err');
             channel.sink.add(
               GameMessage.error(
                 reason: err,
@@ -482,7 +463,7 @@ Handler buildWsHandler(
        } catch (e, st) {
         // Never let a malformed payload escape into the zone's uncaught-error
         // handler (would kill the whole server process).
-        _log('ws', 'handler error from ${connectedPlayerId ?? "unknown"}: $e\n$st');
+        serverLog('ws', 'handler error from ${connectedPlayerId ?? "unknown"}: $e\n$st');
         try {
           channel.sink.add(
             GameMessage.error(reason: 'INVALID_PAYLOAD').toJsonString(),

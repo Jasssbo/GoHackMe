@@ -98,9 +98,10 @@ Section: games
 Priority: optional
 Architecture: amd64
 Installed-Size: ${INSTALLED_KB}
-Maintainer: Jasssbo <https://github.com/Jasssbo/GoHackMe>
+Maintainer: Jasssbo <noreply@users.noreply.github.com>
 Homepage: https://github.com/Jasssbo/GoHackMe
 Depends: libgtk-3-0t64 | libgtk-3-0, libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-good
+Recommends: gstreamer1.0-plugins-ugly | gstreamer1.0-libav
 Description: Cyberpunk multiplayer Go variant with hacking mechanics
  GoHackMe is a cyberpunk/hacking-themed multiplayer Go variant supporting
  Solo (vs bot), LAN, and online ("The Wired") multiplayer modes.

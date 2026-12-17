@@ -7,18 +7,14 @@ import 'stone_color.dart';
 // ── Phase enum ────────────────────────────────────────────────────────────
 
 enum GamePhase {
-  /// Room created, waiting for minimum players to join.
-  lobby,
-
   /// Active player may optionally spend subnets on attacks, then places a
   /// stone or passes. After resolving, the turn advances.
   attack,
 
-  /// Both/all players have passed consecutively; dead-stone agreement needed.
+  /// Terminal phase: all players passed consecutively, a forfeit was
+  /// resolved, or the game otherwise ended. Final scores are computed from
+  /// this state.
   scoring,
-
-  /// Game over, final scores computed.
-  finished,
 
   /// BACKDOOR hijack: the hijacker places a stone on behalf of the victim
   /// (using the victim's colour).  [currentPlayerIndex] points to the hijacker.
@@ -74,21 +70,41 @@ class GameState {
   /// Monotonically increasing sequence integer for packet ordering validation.
   final int sequenceId;
 
-  const GameState({
+  /// Players who stayed offline past their reconnect grace and left the
+  /// match for good. Their turns resolve instantly, they cannot be attacked,
+  /// and (in 3–4 player games) their stones and subnets were purged.
+  final Set<String> eliminatedPlayerIds;
+
+  /// UTC deadline of the reconnect grace for each player who is currently
+  /// offline. Clients use it to flicker that player's stones and show a
+  /// countdown; the host eliminates the player when the deadline passes.
+  final Map<String, DateTime> offlineUntil;
+
+  GameState({
     required this.board,
-    required this.boardHashes,
-    required this.players,
+    required List<int> boardHashes,
+    required List<Player> players,
     required this.currentPlayerIndex,
-    required this.subnets,
-    required this.captureCount,
-    required this.patchShields,
-    required this.backdoorBy,
+    required Map<String, int> subnets,
+    required Map<String, int> captureCount,
+    required Map<String, int> patchShields,
+    required Map<String, String?> backdoorBy,
     required this.turnNumber,
     required this.consecutivePasses,
     required this.phase,
-    required this.activeEffects,
+    required List<ActiveEffect> activeEffects,
     this.sequenceId = 0,
-  });
+    Set<String> eliminatedPlayerIds = const {},
+    Map<String, DateTime> offlineUntil = const {},
+  })  : eliminatedPlayerIds = Set<String>.unmodifiable(eliminatedPlayerIds),
+        offlineUntil = Map<String, DateTime>.unmodifiable(offlineUntil),
+        boardHashes = List<int>.unmodifiable(boardHashes),
+        players = List<Player>.unmodifiable(players),
+        subnets = Map<String, int>.unmodifiable(subnets),
+        captureCount = Map<String, int>.unmodifiable(captureCount),
+        patchShields = Map<String, int>.unmodifiable(patchShields),
+        backdoorBy = Map<String, String?>.unmodifiable(backdoorBy),
+        activeEffects = List<ActiveEffect>.unmodifiable(activeEffects);
 
   // ── Convenience getters ───────────────────────────────────────────────────
 
@@ -103,11 +119,51 @@ class GameState {
   }
 
   int subnetsOf(String playerId) => subnets[playerId] ?? 0;
+
+  /// Whether [playerId] has been eliminated (see [eliminatedPlayerIds]).
+  bool isEliminated(String playerId) => eliminatedPlayerIds.contains(playerId);
+
+  /// UTC reconnect deadline of [playerId], or null while they are online.
+  DateTime? offlineUntilOf(String playerId) => offlineUntil[playerId];
   int capturesOf(String playerId) => captureCount[playerId] ?? 0;
 
-  bool hasEffect(String playerId, AttackType type) => activeEffects.any(
-        (e) => e.targetPlayerId == playerId && e.type == type,
-      );
+  bool hasEffect(String playerId, AttackType type, {DateTime? now}) {
+    final effectiveNow = (now ?? DateTime.now()).toUtc();
+    return activeEffects.any(
+      (e) =>
+          e.targetPlayerId == playerId &&
+          e.type == type &&
+          !e.isExpiredAt(effectiveNow),
+    );
+  }
+
+  /// Returns true if any [AttackType.psyche] effect (optionally scoped to
+  /// [playerId]) is currently active at [now].
+  bool hasActivePsyche({String? playerId, DateTime? now}) {
+    final effectiveNow = (now ?? DateTime.now()).toUtc();
+    return activeEffects.any(
+      (e) =>
+          e.type == AttackType.psyche &&
+          (playerId == null || e.targetPlayerId == playerId) &&
+          !e.isExpiredAt(effectiveNow),
+    );
+  }
+
+  /// Returns the latest UTC expiration timestamp among matching
+  /// [AttackType.psyche] effects, or null if none carry [ActiveEffect.expiresAt].
+  DateTime? psycheExpiresAt({String? playerId}) {
+    DateTime? latest;
+    for (final e in activeEffects) {
+      if (e.type != AttackType.psyche) continue;
+      if (playerId != null && e.targetPlayerId != playerId) continue;
+      final exp = e.expiresAt;
+      if (exp == null) continue;
+      if (latest == null || exp.isAfter(latest)) {
+        latest = exp;
+      }
+    }
+    return latest;
+  }
 
   // ── Factory: new game ─────────────────────────────────────────────────────
 
@@ -115,13 +171,21 @@ class GameState {
     required List<Player> players,
     required int boardSize,
     int initialSubnets = 0,
+    bool withTerritoryHoles = true,
+    Set<Position>? holes,
   }) {
     if (players.length < 2 || players.length > 4) {
       throw ArgumentError(
           'GoHackMe requires 2–4 players, got ${players.length}');
     }
     return GameState(
-      board: Board(size: boardSize),
+      board: Board(
+        size: boardSize,
+        holes: holes ??
+            (withTerritoryHoles
+                ? Board.standardTerritoryHoles(boardSize)
+                : const {}),
+      ),
       boardHashes: const [],
       players: players,
       currentPlayerIndex: 0,
@@ -153,6 +217,8 @@ class GameState {
     GamePhase? phase,
     List<ActiveEffect>? activeEffects,
     int? sequenceId,
+    Set<String>? eliminatedPlayerIds,
+    Map<String, DateTime>? offlineUntil,
   }) =>
       GameState(
         board: board ?? this.board,
@@ -168,6 +234,8 @@ class GameState {
         phase: phase ?? this.phase,
         activeEffects: activeEffects ?? this.activeEffects,
         sequenceId: sequenceId ?? this.sequenceId,
+        eliminatedPlayerIds: eliminatedPlayerIds ?? this.eliminatedPlayerIds,
+        offlineUntil: offlineUntil ?? this.offlineUntil,
       );
 
   // ── JSON ──────────────────────────────────────────────────────────────────
@@ -178,6 +246,8 @@ class GameState {
           'stones': board.stones.map(
             (pos, color) => MapEntry('${pos.x},${pos.y}', color.name),
           ),
+          if (board.holes.isNotEmpty)
+            'holes': [for (final h in board.holes) '${h.x},${h.y}'],
         },
         'players': players.map((p) => p.toJson()).toList(),
         'currentPlayerIndex': currentPlayerIndex,
@@ -190,6 +260,13 @@ class GameState {
         'consecutivePasses': consecutivePasses,
         'activeEffects': activeEffects.map((e) => e.toJson()).toList(),
         'sequenceId': sequenceId,
+        // Optional (v0.6.0+): omitted when empty so older peers see no change.
+        if (eliminatedPlayerIds.isNotEmpty)
+          'eliminated': eliminatedPlayerIds.toList(),
+        if (offlineUntil.isNotEmpty)
+          'offlineUntil': offlineUntil.map(
+            (id, at) => MapEntry(id, at.toUtc().millisecondsSinceEpoch),
+          ),
       };
 
   factory GameState.fromJson(Map<String, dynamic> json) {
@@ -198,6 +275,29 @@ class GameState {
     if (boardSize < 1 || boardSize > 19) {
       throw FormatException('Invalid board size: $boardSize');
     }
+    final holesRaw = boardJson['holes'] as List<dynamic>?;
+    final holes = <Position>{};
+    if (holesRaw != null) {
+      if (holesRaw.length > 32) {
+        throw FormatException('Too many holes: ${holesRaw.length}');
+      }
+      for (final raw in holesRaw) {
+        if (raw is! String) {
+          throw FormatException('Invalid hole coordinate: $raw');
+        }
+        final parts = raw.split(',');
+        if (parts.length != 2) {
+          throw FormatException('Invalid hole coordinate: $raw');
+        }
+        final hx = int.parse(parts[0]);
+        final hy = int.parse(parts[1]);
+        if (hx < 0 || hx >= boardSize || hy < 0 || hy >= boardSize) {
+          throw FormatException('Hole out of bounds: ($hx,$hy) for size $boardSize');
+        }
+        holes.add(Position(hx, hy));
+      }
+    }
+
     final stonesRaw = boardJson['stones'] as Map<String, dynamic>;
     final stones = <Position, StoneColor>{};
     for (final entry in stonesRaw.entries) {
@@ -210,7 +310,11 @@ class GameState {
       if (x < 0 || x >= boardSize || y < 0 || y >= boardSize) {
         throw FormatException('Stone out of bounds: ($x,$y) for size $boardSize');
       }
-      stones[Position(x, y)] = StoneColor.values.byName(entry.value as String);
+      final pos = Position(x, y);
+      if (holes.contains(pos)) {
+        throw FormatException('Stone overlaps territory hole at ($x,$y)');
+      }
+      stones[pos] = StoneColor.values.byName(entry.value as String);
     }
 
     final players = (json['players'] as List)
@@ -226,14 +330,11 @@ class GameState {
       );
     }
 
-    final boardHashes = (json['boardHashes'] as List<dynamic>?)
-        ?.map((h) => h as int)
-        .toList() ??
-        const <int>[];
-
+    // Never trust client-supplied boardHashes on deserialization (Zobrist
+    // history is authoritative in RAM only).
     return GameState(
-      board: Board(size: boardSize, stones: stones),
-      boardHashes: boardHashes,
+      board: Board(size: boardSize, stones: stones, holes: holes),
+      boardHashes: const <int>[],
       players: players,
       currentPlayerIndex: currentPlayerIndex,
       subnets: Map<String, int>.from(json['subnets'] as Map),
@@ -250,6 +351,35 @@ class GameState {
           .map((e) => ActiveEffect.fromJson(e as Map<String, dynamic>))
           .toList(),
       sequenceId: json['sequenceId'] as int? ?? 0,
+      eliminatedPlayerIds: _parseEliminated(json['eliminated'], players),
+      offlineUntil: _parseOfflineUntil(json['offlineUntil'], players),
     );
+  }
+
+  /// Keeps only well-typed ids of players in this game; ignores anything else
+  /// so a malformed optional field can never break deserialization.
+  static Set<String> _parseEliminated(Object? raw, List<Player> players) {
+    if (raw is! List) return const {};
+    final ids = {for (final p in players) p.id};
+    return {
+      for (final id in raw)
+        if (id is String && ids.contains(id)) id,
+    };
+  }
+
+  static Map<String, DateTime> _parseOfflineUntil(
+    Object? raw,
+    List<Player> players,
+  ) {
+    if (raw is! Map) return const {};
+    final ids = {for (final p in players) p.id};
+    return {
+      for (final e in raw.entries)
+        if (e.key is String && ids.contains(e.key) && e.value is int)
+          e.key as String: DateTime.fromMillisecondsSinceEpoch(
+            e.value as int,
+            isUtc: true,
+          ),
+    };
   }
 }

@@ -34,12 +34,15 @@ const Map<String, List<String>> naviResponses = {
     '  [2]        — how do i play?',
     '  [3]        — what are the attacks?',
     '  [4]        — how do i play with others?',
+    '  [demo]     — guided sandbox: rules, captures & every hack',
     '  [location] — set/view Wired map location (location <country>)',
     '  [lang]     — language settings (lang en/es/ja/zh)',
     '  [perf]     — GPU performance mode (perf high/save)',
+    '  [gfx]      — switch visual preset (gfx preset retro/austerity)',
     '  [privacy]  — view zero-data privacy policy',
     '  [lain]     — what is the wired?',
     '  [tos]      — terms of service / legal protocol',
+    '  [credits]  — licence, source code & font credits',
     '',
   ],
   '1': [
@@ -117,7 +120,7 @@ const Map<String, List<String>> naviResponses = {
     '  Self-exploit. Place 2 stones this turn instead of 1.',
     '',
     '  PATCH.sh         — 3 SN',
-    '  Apply security patch. Block next incoming attack. Stacks.',
+    '  Apply security patch. Block next incoming attack (except PSYCHE). Stacks.',
     '',
     '  WORM.sh          — 4 SN',
     '  Inject worm. Overwrite one enemy stone with yours.',
@@ -141,8 +144,8 @@ const Map<String, List<String>> naviResponses = {
     '',
     '  PSYCHE.sh        — 10 SN',
     '  Initiate countdown protocol.',
-    '  All enemies must act within 5 seconds',
-    '  for 3 turns or be auto-skipped.',
+    '  For 25 seconds all enemies must act within 5 seconds',
+    '  or be auto-skipped. Bypasses PATCH.sh shields.',
     '  Use when you\'re winning. Make them panic.',
     '',
   ],
@@ -200,7 +203,9 @@ const Map<String, List<String>> naviResponses = {
     '',
     '  — THE SOFTWARE —',
     '  GoHackMe is provided free of charge, as-is.',
-    '  Source code is available under the MIT License.',
+    '  It is free software under the GNU AGPL v3 or later:',
+    '  you may copy, change and share it under that licence.',
+    '  Type [credits] for licences and font credits.',
     '  No warranty is expressed or implied.',
     '  We are not liable for any damages arising from use.',
     '',
@@ -250,6 +255,32 @@ const Map<String, List<String>> naviResponses = {
     '  End of protocol. The Wired remembers.',
     '',
   ],
+  'credits': [
+    '> LOADING: CREDITS_MANIFEST...',
+    '',
+    '  — GOHACKME —',
+    '  Copyright (C) 2024-2026 GoHackMe Contributors.',
+    '  Free software: GNU Affero General Public License,',
+    '  version 3 or later. No warranty.',
+    '  Source: https://github.com/Jasssbo/GoHackMe_Flutter',
+    '  Licence: https://www.gnu.org/licenses/agpl-3.0.html',
+    '',
+    '  — FONTS —',
+    '  Share Tech Mono, by Carrois Type Design',
+    '  SIL Open Font License 1.1',
+    '',
+    '  WindowsXPlike A (XpSans), by Veika And Morie',
+    '  https://fontstruct.com/fontstructions/show/2827659',
+    '  CC BY-SA 3.0:',
+    '  https://creativecommons.org/licenses/by-sa/3.0/',
+    '',
+    '  Windows XP Title Window (XpTitle), by mariofan864',
+    '  https://fontstruct.com/fontstructions/show/2777931',
+    '  SIL Open Font License 1.1',
+    '',
+    '  Fonts are bundled unmodified, with their licence files.',
+    '',
+  ],
 };
 
 // ── Command AST ───────────────────────────────────────────────────────────
@@ -264,6 +295,11 @@ final class NaviExitCommand extends NaviCommand {
 
 final class NaviPrivacyCommand extends NaviCommand {
   const NaviPrivacyCommand();
+}
+
+/// Opens the interactive DEMO_PROTOCOL tutorial (`demo` / `tutorial`).
+final class NaviDemoCommand extends NaviCommand {
+  const NaviDemoCommand();
 }
 
 final class NaviLocationCommand extends NaviCommand {
@@ -284,6 +320,16 @@ final class NaviPerfCommand extends NaviCommand {
   const NaviPerfCommand(this.modeCode);
 }
 
+final class NaviGfxCommand extends NaviCommand {
+  /// Subcommand (`preset`, or a preset name shorthand like `austerity`).
+  final String? subcommand;
+
+  /// Optional argument value (the preset name after `preset`).
+  final String? value;
+
+  const NaviGfxCommand(this.subcommand, this.value);
+}
+
 final class NaviStaticResponseCommand extends NaviCommand {
   final String key;
   final List<String> lines;
@@ -302,6 +348,7 @@ NaviCommand parseNaviCommand(String rawInput) {
 
   if (raw == 'exit') return const NaviExitCommand();
   if (raw == 'privacy') return const NaviPrivacyCommand();
+  if (raw == 'demo' || raw == 'tutorial') return const NaviDemoCommand();
 
   final parts = raw.split(RegExp(r'\s+'));
   final head = parts.first;
@@ -315,6 +362,12 @@ NaviCommand parseNaviCommand(String rawInput) {
   }
   if (head == 'perf') {
     return NaviPerfCommand(parts.length > 1 ? parts[1] : null);
+  }
+  if (head == 'gfx' || head == 'graphics' || head == 'video') {
+    return NaviGfxCommand(
+      parts.length > 1 ? parts[1] : null,
+      parts.length > 2 ? parts[2] : null,
+    );
   }
 
   final response = naviResponses[raw];

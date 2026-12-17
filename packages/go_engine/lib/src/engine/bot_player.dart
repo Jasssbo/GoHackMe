@@ -48,19 +48,21 @@ class BotPlayer {
     Random? rng,
   }) {
     final rand = rng ?? Random();
-    final legal = _legalMoves(state, botPlayerId);
+    final playerIndex = state.players.indexWhere((p) => p.id == botPlayerId);
+    final botColor = StoneColor.fromIndex(playerIndex);
+    final legal = _legalMoves(state, botColor);
 
     if (legal.isEmpty) return null; // forced pass
 
     switch (difficulty) {
       case BotDifficulty.beginner:
-        return _pickRandom(legal, rand);
+        return _pickRandom(legal, rand).pos;
 
       case BotDifficulty.intermediate:
-        return _pickHeuristic(state, botPlayerId, legal, rand);
+        return _pickHeuristic(state.board, botColor, legal, rand);
 
       case BotDifficulty.advanced:
-        return _pickAdvanced(state, botPlayerId, legal, rand);
+        return _pickAdvanced(state.board, botColor, legal, rand);
     }
   }
 
@@ -87,7 +89,8 @@ class BotPlayer {
     final botSubnets = state.subnetsOf(botPlayerId);
     final ddosCost = AttackCard.forType(AttackType.ddos).subnetCost;
 
-    if (botSubnets >= ddosCost) {
+    if (botSubnets >= ddosCost &&
+        state.subnetsOf(targetPlayerId) > botSubnets) {
       return AttackAction(
         type: AttackType.ddos,
         attackerPlayerId: botPlayerId,
@@ -101,24 +104,24 @@ class BotPlayer {
   // Legal move generation
   // ─────────────────────────────────────────────────────────────────────────
 
-  /// Enumerates all intersections and returns those where a placement is valid.
-  static List<Position> _legalMoves(GameState state, String playerId) {
-    final size = state.board.size;
-    final playerIndex = state.players.indexWhere((p) => p.id == playerId);
-    final color = StoneColor.fromIndex(playerIndex);
+  /// Enumerates all intersections and returns every legal placement together
+  /// with its resulting board, so heuristics never re-run capture resolution.
+  ///
+  /// Superko lookups use a hash [Set] (O(1)) instead of the history list.
+  static List<_Candidate> _legalMoves(GameState state, StoneColor color) {
+    final board = state.board;
+    final size = board.size;
+    final hashes = state.boardHashes.toSet();
 
-    final legal = <Position>[];
+    final legal = <_Candidate>[];
     for (int y = 0; y < size; y++) {
       for (int x = 0; x < size; x++) {
         final pos = Position(x, y);
-        if (state.board.at(pos) != null) continue; // occupied
-        final err = GoRules.validatePlacement(
-          state.board,
-          pos,
-          color,
-          state.boardHashes,
-        );
-        if (err == null) legal.add(pos);
+        if (board.isHole(pos) || board.at(pos) != null) continue;
+        final placed = GoRules.tryPlace(board, pos, color, hashes);
+        if (placed.error == null) {
+          legal.add(_Candidate(pos, placed.board, placed.captured));
+        }
       }
     }
     return legal;
@@ -128,8 +131,8 @@ class BotPlayer {
   // Difficulty: beginner
   // ─────────────────────────────────────────────────────────────────────────
 
-  static Position _pickRandom(List<Position> legal, Random rand) =>
-      legal[rand.nextInt(legal.length)];
+  static T _pickRandom<T>(List<T> items, Random rand) =>
+      items[rand.nextInt(items.length)];
 
   // ─────────────────────────────────────────────────────────────────────────
   // Difficulty: intermediate  (priority-based heuristics)
@@ -137,98 +140,86 @@ class BotPlayer {
   // Priorities based on classical computer Go heuristics (Sensei's Library):
   //   1. Capture – play the last liberty of any opponent group in atari
   //   2. Save    – play the last liberty of an own group in atari
-  //   3. Influence – avoid moves immediately adjacent to the edge (first pass)
-  //   4. Avoid self-atari – filter moves that leave our group with 0 liberties
-  //   5. Center-biased random fallback
+  //   3. Avoid self-atari – filter moves that leave our group with 1 liberty
+  //   4. Center-biased random fallback
   // ─────────────────────────────────────────────────────────────────────────
 
   static Position _pickHeuristic(
-    GameState state,
-    String botPlayerId,
-    List<Position> legal,
+    Board board,
+    StoneColor botColor,
+    List<_Candidate> legal,
     Random rand,
   ) {
-    final playerIndex = state.players.indexWhere((p) => p.id == botPlayerId);
-    final botColor = StoneColor.fromIndex(playerIndex);
-
     // ── 1. Capture: find moves that complete a capture ──────────────────
-    final captureMoves = _captureMoves(state.board, botColor, legal);
+    final captureMoves = _captureMoves(legal);
     if (captureMoves.isNotEmpty) {
-      return _pickRandom(captureMoves, rand);
+      return _pickRandom(captureMoves, rand).pos;
     }
 
     // ── 2. Save own groups in atari ──────────────────────────────────
-    final saveMoves = _saveMoves(state.board, botColor, legal);
+    final saveMoves = _saveMoves(board, botColor, legal);
     if (saveMoves.isNotEmpty) {
-      return _pickRandom(saveMoves, rand);
+      return _pickRandom(saveMoves, rand).pos;
     }
 
     // ── 3. Filter self-atari moves (unless no other option) ─────────────
-    final nonSelfAtari = legal
-        .where((pos) => !_isSelfAtari(state.board, pos, botColor))
-        .toList();
+    final nonSelfAtari = legal.where((c) => !_isSelfAtari(c)).toList();
     final candidates = nonSelfAtari.isNotEmpty ? nonSelfAtari : legal;
 
     // ── 4. Center-biased random ─────────────────────────────────────────
-    return _centerBiasedRandom(candidates, state.board.size, rand);
+    return _centerBiasedRandom(
+      [for (final c in candidates) c.pos],
+      board.size,
+      rand,
+    );
   }
 
   // ─────────────────────────────────────────────────────────────────────────
   // Heuristic helpers
   // ─────────────────────────────────────────────────────────────────────────
 
-  /// Returns all moves in [legal] that would capture at least one opponent group.
-  static List<Position> _captureMoves(
+  /// Returns all moves in [legal] that capture at least one opponent group.
+  static List<_Candidate> _captureMoves(List<_Candidate> legal) =>
+      legal.where((c) => c.captured.isNotEmpty).toList();
+
+  /// Returns all moves in [legal] that rescue an own group currently in atari
+  /// (1 liberty) by giving it at least 2 liberties after the placement.
+  ///
+  /// Own atari groups are found once per board (O(stones)); a move can only
+  /// rescue one if it fills that group's last liberty.
+  static List<_Candidate> _saveMoves(
     Board board,
     StoneColor botColor,
-    List<Position> legal,
+    List<_Candidate> legal,
   ) {
-    final result = <Position>[];
-    for (final pos in legal) {
-      final boardAfter = board.place(pos, botColor);
-      final (_, captured) =
-          GoRules.applyCapturesAfterPlacement(boardAfter, pos, botColor);
-      if (captured.isNotEmpty) result.add(pos);
+    final atariLiberties = _ownAtariLiberties(board, botColor);
+    if (atariLiberties.isEmpty) return const [];
+    return legal.where((c) {
+      if (!atariLiberties.contains(c.pos)) return false;
+      final merged = GoRules.findGroup(c.board, c.pos);
+      return GoRules.libertiesOf(c.board, merged).length >= 2;
+    }).toList();
+  }
+
+  /// Last-liberty positions of every [color] group currently in atari.
+  static Set<Position> _ownAtariLiberties(Board board, StoneColor color) {
+    final result = <Position>{};
+    final seen = <Position>{};
+    for (final entry in board.stones.entries) {
+      if (entry.value != color || seen.contains(entry.key)) continue;
+      final group = GoRules.findGroup(board, entry.key);
+      seen.addAll(group);
+      final libs = GoRules.libertiesOf(board, group);
+      if (libs.length == 1) result.add(libs.first);
     }
     return result;
   }
 
-  /// Returns all moves in [legal] that rescue an own group currently in atari
-  /// (1 liberty) by giving it at least 2 liberties after the placement.
-  static List<Position> _saveMoves(
-    Board board,
-    StoneColor botColor,
-    List<Position> legal,
-  ) =>
-      legal.where((pos) => _isSavingMove(board, pos, botColor)).toList();
-
-  static bool _isSavingMove(Board board, Position pos, StoneColor botColor) {
-    // Check if any adjacent own group is in atari (1 liberty)
-    for (final neighbor in board.neighborsOf(pos)) {
-      if (board.at(neighbor) != botColor) continue;
-      final group = GoRules.findGroup(board, neighbor);
-      if (GoRules.libertiesOf(board, group).length == 1) {
-        // Playing at pos would add a liberty (pos is currently empty)
-        // Simulate and check the group has >= 2 liberties after
-        final boardAfter = board.place(pos, botColor);
-        final mergedGroup = GoRules.findGroup(boardAfter, pos);
-        if (GoRules.libertiesOf(boardAfter, mergedGroup).length >= 2) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  /// Returns true if placing at [pos] immediately leaves the resulting group
-  /// with zero liberties (self-atari / suicide that isn't a capture).
-  static bool _isSelfAtari(Board board, Position pos, StoneColor botColor) {
-    final boardAfter = board.place(pos, botColor);
-    // Apply any captures that would result from the placement
-    final (boardFinal, _) =
-        GoRules.applyCapturesAfterPlacement(boardAfter, pos, botColor);
-    final group = GoRules.findGroup(boardFinal, pos);
-    return GoRules.libertiesOf(boardFinal, group).isEmpty;
+  /// Returns true if the placement leaves the resulting group in atari
+  /// (1 liberty) after resolving any captures.
+  static bool _isSelfAtari(_Candidate c) {
+    final group = GoRules.findGroup(c.board, c.pos);
+    return GoRules.libertiesOf(c.board, group).length == 1;
   }
 
   /// Picks a random move but gives higher weight to intersections closer to
@@ -269,39 +260,34 @@ class BotPlayer {
   // ─────────────────────────────────────────────────────────────────────────
 
   static Position _pickAdvanced(
-    GameState state,
-    String botPlayerId,
-    List<Position> legal,
+    Board board,
+    StoneColor botColor,
+    List<_Candidate> legal,
     Random rand,
   ) {
-    final playerIndex = state.players.indexWhere((p) => p.id == botPlayerId);
-    final botColor = StoneColor.fromIndex(playerIndex);
-
     // Keep capture / save as top priority so advanced never blunders tactically.
-    final captureMoves = _captureMoves(state.board, botColor, legal);
-    if (captureMoves.isNotEmpty) return _pickRandom(captureMoves, rand);
+    final captureMoves = _captureMoves(legal);
+    if (captureMoves.isNotEmpty) return _pickRandom(captureMoves, rand).pos;
 
-    final saveMoves = _saveMoves(state.board, botColor, legal);
-    if (saveMoves.isNotEmpty) return _pickRandom(saveMoves, rand);
+    final saveMoves = _saveMoves(board, botColor, legal);
+    if (saveMoves.isNotEmpty) return _pickRandom(saveMoves, rand).pos;
 
-    final candidates = legal
-        .where((pos) => !_isSelfAtari(state.board, pos, botColor))
-        .toList();
-    if (candidates.isEmpty) return _pickRandom(legal, rand);
+    final candidates = legal.where((c) => !_isSelfAtari(c)).toList();
+    if (candidates.isEmpty) return _pickRandom(legal, rand).pos;
 
-    return _pickByTerritoryScore(state.board, botColor, candidates, rand);
+    return _pickByTerritoryScore(board, botColor, candidates, rand);
   }
 
   /// Scores each sampled candidate by territory gain, picks the best.
   static Position _pickByTerritoryScore(
     Board board,
     StoneColor botColor,
-    List<Position> candidates,
+    List<_Candidate> candidates,
     Random rand,
   ) {
     // Sample at most 30 to keep evaluation O(sample × board) not O(n²).
     final sample = candidates.length > 30
-        ? (List<Position>.from(candidates)..shuffle(rand)).take(30).toList()
+        ? (List<_Candidate>.from(candidates)..shuffle(rand)).take(30).toList()
         : candidates;
 
     // Baseline territory owned by the bot.
@@ -312,22 +298,19 @@ class BotPlayer {
     var bestScore = -1;
     final bestMoves = <Position>[];
 
-    for (final pos in sample) {
-      final boardAfter = board.place(pos, botColor);
-      final (boardFinal, captured) =
-          GoRules.applyCapturesAfterPlacement(boardAfter, pos, botColor);
-      final regions = Scorer.territoryRegions(boardFinal);
-      final score = regions.values.where((c) => c == botColor).length
+    for (final c in sample) {
+      final regions = Scorer.territoryRegions(c.board);
+      final score = regions.values.where((col) => col == botColor).length
           - baseScore
-          + captured.length * 2; // captures count double (removes enemy + gains territory)
+          + c.captured.length * 2; // captures count double (removes enemy + gains territory)
 
       if (score > bestScore) {
         bestScore = score;
         bestMoves
           ..clear()
-          ..add(pos);
+          ..add(c.pos);
       } else if (score == bestScore) {
-        bestMoves.add(pos);
+        bestMoves.add(c.pos);
       }
     }
 
@@ -335,9 +318,9 @@ class BotPlayer {
   }
 
   /// Advanced attack selection:
-  ///   1. PATCH  – self-heal if under any debuff and can afford it.
+  ///   1. PATCH  – pre-shield when unshielded and target can afford TROJAN/DDOS.
   ///   2. TROJAN – steal subnets if target is richer than us.
-  ///   3. BACKDOOR – free second placement when game is close (≤ board/3 stones apart).
+  ///   3. BACKDOOR – free second placement when game is close (≤ board/3 stones apart) and not already active.
   ///   4. DDOS   – fallback crowd-control.
   ///   5. null   – skip (insufficient subnets).
   static AttackAction? _pickAdvancedAttack(
@@ -349,12 +332,14 @@ class BotPlayer {
     final botSubnets    = state.subnetsOf(botPlayerId);
     final targetSubnets = state.subnetsOf(targetPlayerId);
 
-    // 1. PATCH: remove any active debuff on ourselves.
-    const patchCost = 3; // AttackCard for patch
-    final isDebuffed = state.hasEffect(botPlayerId, AttackType.ddos) ||
-        state.hasEffect(botPlayerId, AttackType.psyche) ||
-        state.hasEffect(botPlayerId, AttackType.mitm);
-    if (isDebuffed && botSubnets >= patchCost) {
+    // 1. PATCH: raise a shield when unshielded and target can launch blockable
+    // attacks (TROJAN/DDOS/MITM). PSYCHE bypasses PATCH shields.
+    final patchCost = AttackCard.forType(AttackType.patch).subnetCost;
+    final trojanCost = AttackCard.forType(AttackType.trojan).subnetCost;
+    final isUnshielded = (state.patchShields[botPlayerId] ?? 0) == 0;
+    if (isUnshielded &&
+        targetSubnets >= trojanCost &&
+        botSubnets >= patchCost) {
       return AttackAction(
         type: AttackType.patch,
         attackerPlayerId: botPlayerId,
@@ -363,7 +348,6 @@ class BotPlayer {
     }
 
     // 2. TROJAN: target has more subnets — steal half.
-    const trojanCost = 5;
     if (botSubnets >= trojanCost && targetSubnets > botSubnets) {
       return AttackAction(
         type: AttackType.trojan,
@@ -373,7 +357,7 @@ class BotPlayer {
     }
 
     // 3. BACKDOOR: close game → place two stones for tempo advantage.
-    const backdoorCost = 3;
+    final backdoorCost = AttackCard.forType(AttackType.backdoor).subnetCost;
     final botColor    = state.currentPlayerColor(botPlayerId);
     final targetColor = state.currentPlayerColor(targetPlayerId);
     final botStones = state.board.stones.values
@@ -383,6 +367,7 @@ class BotPlayer {
         .where((c) => c == targetColor)
         .length;
     if (botSubnets >= backdoorCost &&
+        !state.hasEffect(botPlayerId, AttackType.backdoor) &&
         (targetStones - botStones).abs() <= state.board.size ~/ 3) {
       return AttackAction(
         type: AttackType.backdoor,
@@ -392,7 +377,7 @@ class BotPlayer {
     }
 
     // 4. DDOS fallback.
-    const ddosCost = 7;
+    final ddosCost = AttackCard.forType(AttackType.ddos).subnetCost;
     if (botSubnets >= ddosCost) {
       return AttackAction(
         type: AttackType.ddos,
@@ -403,4 +388,13 @@ class BotPlayer {
 
     return null;
   }
+}
+
+/// A legal placement with its precomputed outcome (board after captures).
+class _Candidate {
+  const _Candidate(this.pos, this.board, this.captured);
+
+  final Position pos;
+  final Board board;
+  final Set<Position> captured;
 }

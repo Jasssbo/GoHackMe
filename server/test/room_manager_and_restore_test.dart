@@ -80,6 +80,45 @@ class _FakeWsSink implements WebSocketSink {
 
 void main() {
   group('RoomManager capacity & visibility', () {
+    test('idle sweep closes non-empty abandoned rooms and keeps active ones',
+        () async {
+      var now = DateTime.utc(2026, 1, 1, 12);
+      final mgr = RoomManager(
+        maxRooms: 5,
+        idleTimeout: const Duration(hours: 2),
+        clock: () => now,
+      );
+      addTearDown(mgr.dispose);
+      final idleCh = _FakeWsChannel();
+      final activeCh = _FakeWsChannel();
+      addTearDown(idleCh.closeAll);
+      addTearDown(activeCh.closeAll);
+
+      mgr.getOrCreate('IDLE-01', boardSize: 9)!
+          .addPlayer(const Player(id: 'idle-host', displayName: 'Idle'), idleCh);
+      final active = mgr.getOrCreate('LIVE-01', boardSize: 9)!;
+      active.addPlayer(
+          const Player(id: 'live-host', displayName: 'Live'), activeCh);
+
+      now = now.add(const Duration(hours: 1, minutes: 59));
+      expect(mgr.sweepIdleRooms(), 0);
+      active.broadcastChat('live-host', 'Live', 'still here'); // activity
+
+      now = now.add(const Duration(minutes: 2));
+      expect(mgr.sweepIdleRooms(), 1);
+      expect(mgr.getRoom('IDLE-01'), isNull);
+      expect(mgr.getRoom('LIVE-01'), same(active));
+
+      await Future<void>.delayed(Duration.zero);
+      expect(idleCh.closed, isTrue);
+      expect(
+        idleCh.sentMessages.any((m) =>
+            m.type == MessageType.error && m.payload['reason'] == 'ROOM_CLOSED'),
+        isTrue,
+      );
+      expect(activeCh.closed, isFalse);
+    });
+
     test('enforces maxRooms cap and frees capacity once a room is reaped', () {
       final mgr = RoomManager(maxRooms: 2);
 
@@ -541,6 +580,63 @@ void main() {
       );
       expect(nextState.currentPlayerId, 'p2');
     });
+
+    test('GameRoom automatically prunes expired PSYCHE effect and broadcasts update',
+        () async {
+      final ch1 = _FakeWsChannel();
+      final ch2 = _FakeWsChannel();
+      addTearDown(() async {
+        await ch1.closeAll();
+        await ch2.closeAll();
+      });
+
+      final exp = DateTime.now().toUtc().add(const Duration(milliseconds: 50));
+      final saved = GameState.newGame(
+        players: const [
+          Player(id: 'old-1', displayName: 'Alice'),
+          Player(id: 'old-2', displayName: 'Bob'),
+        ],
+        boardSize: 9,
+      ).copyWith(
+        activeEffects: [
+          ActiveEffect(
+            type: AttackType.psyche,
+            targetPlayerId: 'old-2',
+            turnsRemaining: 1,
+            expiresAt: exp,
+          ),
+        ],
+      );
+
+      final room = GameRoom(
+        id: 'EXPIRY-PSYCHE',
+        boardSize: 9,
+        onEmpty: () {},
+        turnTimeout: const Duration(seconds: 5),
+      );
+      addTearDown(room.dispose);
+
+      room.addPlayer(const Player(id: 'p1', displayName: 'Alice'), ch1);
+      room.restoreFromSave(
+        savedState: saved,
+        hostSlotIndex: 0,
+        hostPlayerId: 'p1',
+      );
+      room.addPlayer(const Player(id: 'p2', displayName: 'Bob'), ch2);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      final expiredMsgs = ch1.sentMessages
+          .where((m) =>
+              m.type == MessageType.gameStateUpdate &&
+              m.payload['log'] == '>> PSYCHE_EXPIRED')
+          .toList();
+      expect(expiredMsgs, isNotEmpty);
+      final updated = GameState.fromJson(
+        expiredMsgs.last.payload['state'] as Map<String, dynamic>,
+      );
+      expect(updated.hasActivePsyche(), isFalse);
+    });
   });
 
   group('GameRoom disconnect grace & hijack timeout', () {
@@ -579,6 +675,69 @@ void main() {
       expect(lastPhase(ch1), GamePhase.scoring);
       expect(ch1.sentMessages.any((m) => m.type == MessageType.gameOver),
           isTrue);
+    });
+
+    test('3-player grace expiry purges the dropped player and play goes on',
+        () async {
+      final ch1 = _FakeWsChannel();
+      final ch2 = _FakeWsChannel();
+      final ch3 = _FakeWsChannel();
+      final chBack = _FakeWsChannel();
+      addTearDown(() async {
+        for (final ch in [ch1, ch2, ch3, chBack]) {
+          await ch.closeAll();
+        }
+      });
+      final room = GameRoom(
+        id: 'GRACE-3P',
+        boardSize: 9,
+        maxPlayers: 3,
+        onEmpty: () {},
+        reconnectGrace: const Duration(milliseconds: 300),
+      );
+      addTearDown(room.dispose);
+      room.addPlayer(const Player(id: 'p1', displayName: 'A'), ch1);
+      room.addPlayer(const Player(id: 'p2', displayName: 'B'), ch2);
+      room.addPlayer(const Player(id: 'p3', displayName: 'C'), ch3);
+      expect(room.isStarted, isTrue);
+
+      GameMessage place(int x, int y) => GameMessage(
+            type: MessageType.placeStone,
+            payload: {'x': x, 'y': y},
+          );
+      room.handleAction(place(0, 0), verifiedPlayerId: 'p1');
+      room.handleAction(place(4, 4), verifiedPlayerId: 'p2');
+      room.handleAction(place(8, 8), verifiedPlayerId: 'p3');
+      await Future<void>.delayed(Duration.zero);
+
+      GameState lastState(_FakeWsChannel ch) => GameState.fromJson(
+            ch.sentMessages
+                .lastWhere((m) => m.type == MessageType.gameStateUpdate)
+                .payload['state'] as Map<String, dynamic>,
+          );
+      expect(lastState(ch1).board.at(const Position(4, 4)), StoneColor.p2);
+
+      room.removePlayer('p2');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final during = lastState(ch1);
+      expect(during.offlineUntilOf('p2'), isNotNull,
+          reason: 'clients get the deadline to show the countdown');
+      expect(during.board.at(const Position(4, 4)), StoneColor.p2,
+          reason: 'stones stay during the grace window');
+
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final after = lastState(ch1);
+      expect(after.board.at(const Position(4, 4)), isNull);
+      expect(after.board.at(const Position(0, 0)), StoneColor.p1);
+      expect(after.isEliminated('p2'), isTrue);
+      expect(after.subnetsOf('p2'), 0);
+      expect(after.phase, isNot(GamePhase.scoring));
+      expect(ch1.sentMessages.any((m) => m.type == MessageType.gameOver),
+          isFalse);
+      expect(
+        room.addPlayer(const Player(id: 'p2', displayName: 'B'), chBack),
+        'PLAYER_ELIMINATED',
+      );
     });
 
     test('reconnect within grace keeps the match alive and requires reconnectToken',
@@ -682,6 +841,72 @@ void main() {
       final st = GameState.fromJson(
           updates.last.payload['state'] as Map<String, dynamic>);
       expect(st.phase, isNot(GamePhase.hijackedVictimPlacement));
+    });
+
+    test('addPlayer rejects late joiners after forceStart', () async {
+      final ch1 = _FakeWsChannel();
+      final ch2 = _FakeWsChannel();
+      final ch3 = _FakeWsChannel();
+      addTearDown(() async {
+        await ch1.closeAll();
+        await ch2.closeAll();
+        await ch3.closeAll();
+      });
+      final room = GameRoom(
+        id: 'LATE-JOIN',
+        boardSize: 9,
+        onEmpty: () {},
+        maxPlayers: 4,
+      );
+      addTearDown(room.dispose);
+
+      expect(room.addPlayer(const Player(id: 'p1', displayName: 'A'), ch1), isNull);
+      expect(room.addPlayer(const Player(id: 'p2', displayName: 'B'), ch2), isNull);
+      expect(room.forceStart(requesterId: 'p1'), isNull);
+      expect(
+        room.addPlayer(const Player(id: 'p3', displayName: 'C'), ch3),
+        'GAME_ALREADY_STARTED',
+      );
+    });
+
+    test('forfeit game-over increments sequenceId and preserves player StoneColors',
+        () async {
+      final ch1 = _FakeWsChannel();
+      final ch2 = _FakeWsChannel();
+      addTearDown(() async {
+        await ch1.closeAll();
+        await ch2.closeAll();
+      });
+      final room = GameRoom(
+        id: 'FORFEIT-SEQ',
+        boardSize: 9,
+        onEmpty: () {},
+        reconnectGrace: const Duration(milliseconds: 30),
+      );
+      addTearDown(room.dispose);
+
+      room.addPlayer(const Player(id: 'p1', displayName: 'A'), ch1);
+      room.addPlayer(const Player(id: 'p2', displayName: 'B'), ch2);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      final initialStates = ch1.sentMessages
+          .where((m) => m.type == MessageType.gameStateUpdate)
+          .map((m) =>
+              GameState.fromJson(m.payload['state'] as Map<String, dynamic>))
+          .toList();
+      final startSeq = initialStates.last.sequenceId;
+
+      room.removePlayer('p2');
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      final finalStates = ch1.sentMessages
+          .where((m) => m.type == MessageType.gameStateUpdate)
+          .map((m) =>
+              GameState.fromJson(m.payload['state'] as Map<String, dynamic>))
+          .toList();
+      expect(finalStates.last.phase, GamePhase.scoring);
+      expect(finalStates.last.sequenceId, greaterThan(startSeq));
+      expect(finalStates.last.players.length, 2);
     });
   });
 }

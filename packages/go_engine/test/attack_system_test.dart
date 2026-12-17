@@ -36,7 +36,7 @@ void main() {
         ),
       );
       expect(poor, isA<ActionFailure>());
-      expect((poor as ActionFailure).reason, startsWith('INSUFFICIENT_SUBNETS'));
+      expect((poor as ActionFailure).reason, 'INSUFFICIENT_SUBNETS');
     });
 
     test('rejects targeting self for offensive attacks and unknown targets', () {
@@ -93,7 +93,7 @@ void main() {
 
       // First stone keeps p1 as active player and consumes BACKDOOR.
       final firstMove =
-          GameEngine.placeStone(bd1.newState, 'p1', const Position(2, 2))
+          GameEngine.placeStone(bd1.newState, 'p1', const Position(3, 2))
               as ActionSuccess;
       expect(firstMove.newState.currentPlayerId, 'p1');
       expect(firstMove.newState.hasEffect('p1', AttackType.backdoor), isFalse);
@@ -290,7 +290,7 @@ void main() {
       expect(AttackSystem.isHoneypot(triggered.newState, const Position(0, 0), 'p1'), isFalse);
     });
 
-    test('PSYCHE applies 3-turn countdown effect to all opponents and ticks down', () {
+    test('PSYCHE applies 25-second time-based effect to all opponents and survives turn ticks', () {
       final state = GameState.newGame(
         players: const [
           Player(id: 'p1', displayName: 'A'),
@@ -300,6 +300,7 @@ void main() {
         boardSize: 9,
         initialSubnets: 15,
       );
+      final t0 = DateTime.utc(2026, 1, 1, 12, 0, 0);
 
       final psyche = GameEngine.launchAttack(
         state,
@@ -308,16 +309,89 @@ void main() {
           attackerPlayerId: 'p1',
           targetPlayerId: 'p1',
         ),
+        now: t0,
       ) as ActionSuccess;
       expect(psyche.newState.subnetsOf('p1'), 5);
-      expect(psyche.newState.hasEffect('p1', AttackType.psyche), isFalse);
-      expect(psyche.newState.hasEffect('p2', AttackType.psyche), isTrue);
-      expect(psyche.newState.hasEffect('p3', AttackType.psyche), isTrue);
+      expect(psyche.newState.hasEffect('p1', AttackType.psyche, now: t0), isFalse);
+      expect(psyche.newState.hasEffect('p2', AttackType.psyche, now: t0), isTrue);
+      expect(psyche.newState.hasEffect('p3', AttackType.psyche, now: t0), isTrue);
+      expect(
+        psyche.newState.psycheExpiresAt(),
+        t0.add(const Duration(seconds: 25)),
+      );
 
-      final afterTick1 = AttackSystem.tickEffectsForPlayer(psyche.newState, 'p2');
-      final p2Effect = afterTick1.activeEffects
-          .firstWhere((e) => e.targetPlayerId == 'p2' && e.type == AttackType.psyche);
-      expect(p2Effect.turnsRemaining, 2);
+      // Multiple turn ticks before 25s elapse must NOT expire PSYCHE.
+      var ticked = psyche.newState;
+      for (var i = 0; i < 5; i++) {
+        ticked = AttackSystem.tickEffectsForPlayer(
+          ticked,
+          'p2',
+          now: t0.add(const Duration(seconds: 10)),
+        );
+      }
+      expect(
+        ticked.hasEffect('p2', AttackType.psyche, now: t0.add(const Duration(seconds: 10))),
+        isTrue,
+      );
+      expect(
+        ticked.hasActivePsyche(now: t0.add(const Duration(seconds: 24))),
+        isTrue,
+      );
+
+      // At t0 + 25s, PSYCHE is expired and GameEngine.pruneExpiredEffects removes it.
+      final tExpired = t0.add(const Duration(seconds: 25));
+      expect(ticked.hasEffect('p2', AttackType.psyche, now: tExpired), isFalse);
+      expect(ticked.hasActivePsyche(now: tExpired), isFalse);
+
+      final pruned = GameEngine.pruneExpiredEffects(ticked, now: tExpired);
+      expect(pruned, isNotNull);
+      expect(pruned!.newState.activeEffects, isEmpty);
+      expect(pruned.newState.sequenceId, greaterThan(ticked.sequenceId));
+    });
+
+    test('PSYCHE cannot be blocked or deflected by PATCH shields', () {
+      final state = GameState.newGame(
+        players: const [
+          Player(id: 'p1', displayName: 'A'),
+          Player(id: 'p2', displayName: 'B'),
+          Player(id: 'p3', displayName: 'C'),
+        ],
+        boardSize: 9,
+        initialSubnets: 25,
+      ).copyWith(
+        patchShields: const {'p1': 2, 'p2': 3, 'p3': 1},
+      );
+      final t0 = DateTime.utc(2026, 1, 1, 12, 0, 0);
+
+      // Standard broadcast call (targetPlayerId == attackerPlayerId).
+      final broadcastPsyche = GameEngine.launchAttack(
+        state,
+        const AttackAction(
+          type: AttackType.psyche,
+          attackerPlayerId: 'p1',
+          targetPlayerId: 'p1',
+        ),
+        now: t0,
+      ) as ActionSuccess;
+      expect((broadcastPsyche.event as AttackLaunchedEvent).wasBlocked, isFalse);
+      expect(broadcastPsyche.newState.patchShields, const {'p1': 2, 'p2': 3, 'p3': 1});
+      expect(broadcastPsyche.newState.hasEffect('p2', AttackType.psyche, now: t0), isTrue);
+      expect(broadcastPsyche.newState.hasEffect('p3', AttackType.psyche, now: t0), isTrue);
+
+      // Explicit opponent targetPlayerId must still bypass p2's PATCH shield.
+      final targetedPsyche = GameEngine.launchAttack(
+        state,
+        const AttackAction(
+          type: AttackType.psyche,
+          attackerPlayerId: 'p1',
+          targetPlayerId: 'p2',
+        ),
+        now: t0,
+      ) as ActionSuccess;
+      expect((targetedPsyche.event as AttackLaunchedEvent).wasBlocked, isFalse);
+      expect(targetedPsyche.newState.patchShields, const {'p1': 2, 'p2': 3, 'p3': 1});
+      expect(targetedPsyche.newState.hasEffect('p2', AttackType.psyche, now: t0), isTrue);
+      expect(targetedPsyche.newState.hasEffect('p3', AttackType.psyche, now: t0), isTrue);
     });
 
     test('sequenceId increments monotonically on every ActionSuccess', () {

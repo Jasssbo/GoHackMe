@@ -8,6 +8,7 @@ Cross-platform Flutter client for GoHackMe (Android, iOS, Linux, macOS, Windows,
 - **Networking**: `web_socket_channel`, `http`, `crypto`
 - **UI & Audio**: `google_fonts` (local `ShareTechMono` asset only — zero CDN downloads), `audioplayers`
 - **Storage & IDs**: `shared_preferences`, `path_provider`, `uuid`
+- **External links**: `url_launcher` (opens the hosted privacy policy only)
 - **Shared Core**: `go_engine` (`../packages/go_engine`)
 
 ## Running & Testing

@@ -1,42 +1,34 @@
 ---
 name: wired-server-hardening
 description: >-
-  Guides development, security auditing, and resilience testing of the authoritative
-  Dart Shelf WebSocket server in server/. Use when modifying HTTP routes, middleware,
-  WebSocket handlers, rate limiting, room lifecycle, reconnect timers, LAN UDP
-  discovery, or the root Docker AOT build.
+  Procedures for developing, security-auditing and resilience-testing the
+  authoritative Dart Shelf WebSocket server in server/ ("The Wired"). Use when
+  changing HTTP routes, middleware, CORS/security headers, WebSocket handlers,
+  rate limits, per-IP caps, IP hashing or proxy-hop extraction, room
+  lifecycle, reconnect timers, the chat filter, render.yaml, or the root
+  Docker AOT build.
 ---
 
 # Wired Server Development & Hardening (`server/`)
 
-The Dart Shelf server (`server/`) powers internet multiplayer ("The Wired") on Render.com.
+The invariants (identity binding, guards, input clamping, timer hygiene, zero raw IPs, headers, Docker contract) and the module map live in [`server/AGENTS.md`](../../../server/AGENTS.md). Every guard's limit and error code is in [security-checklist.md](./references/security-checklist.md). Read it before you change any limit.
 
-Consult [security-checklist.md](./references/security-checklist.md) for active guard limits before modifying `bin/server.dart`, `http_middleware.dart`, `ws_handler.dart`, `room_manager.dart`, `game_room.dart`, or `geo_service.dart`.
+## Procedures
 
-## Server-Specific Procedures
+### 1. Adding a WebSocket message or HTTP route
+1. Add the message type to `GameMessage` in `go_engine` (see the `go-engine-dev` skill), not in the server.
+2. Route it in `ws_handler.dart` after `joinRoom`, passing the socket-bound `connectedPlayerId`. Validate and clamp every payload field. Return a stable error code and never a stack trace.
+3. New HTTP routes go in `server_app.dart` behind the existing middleware pipeline (rate limit, security headers, CORS).
+4. Add an in-process test to `server/test/` (see the `monorepo-quality-gate` skill), and update `server/README.md` and `CODEBASE.md` §3.
 
-### 1. Transport & Identity Guards
-- **HTTP (`http_middleware.dart`, `bin/server.dart`)**: Keep security headers (`X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Strict-Transport-Security`, empty `X-Powered-By`), periodic stale-IP eviction in `httpRateLimitMiddleware`, optional constant-time Bearer auth on `/stats` (`STATS_TOKEN`), and `extractIp()` in `geo_service.dart`.
-- **WebSocket (`ws_handler.dart`)**: Preserve all connection/size/burst/chat/format/single-room guards and pass socket-bound `connectedPlayerId` (never `message.playerId`) into `GameRoom`. Keep `cleanup()` idempotent.
+### 2. Changing room lifecycle or timing
+- Turn timing belongs to `go_engine`'s `RoomTurnController`. Commit engine results through `_game!.commit(...)`, which restarts the clock *before* `onState` broadcasts. Attach `turnStartedAt` (epoch ms) to `gameStateUpdate`.
+- Pre-game host departure dissolves the room (`ROOM_CLOSED`). A mid-game disconnect opens the reconnect window (`RoomTurnController.defaultReconnectGrace`, 45 s) and calls `markDisconnected` / `markReconnected` / `markEliminated`; the controller owns the forfeit-or-purge rule (see `CODEBASE.md` §3.4.1), never the room. `GameRoom.close()` cancels every timer and must stay re-entrant: it sets `_closed` first and snapshots `_connections` before closing sinks.
+- Every player-driven entry point calls `_touch()` so the 5-minute `sweepIdleRooms()` (2 h idle) never reaps a live room.
 
-### 2. Room Lifecycle & Timer Sync (`game_room.dart`, `room_manager.dart`)
-- **Pre-game host departure**: Dissolve the room immediately, notify guests with `ROOM_CLOSED`, and remove it from `RoomManager`.
-- **Mid-game disconnect**: Open the 30-second reconnect window (`_reconnectTimers`), restore full `GameState` on rejoin, and cancel all timers on room reap.
-- **Turn timer sync**: Reset `_turnTimer` / UTC `_turnStartedAt` *before* `_broadcastState()`, attach `turnStartedAt` (epoch ms) to `gameStateUpdate`, use `_psycheTurnTimeout` (5s) when `AttackType.psyche` is active, and auto-pass (`GameEngine.pass`) on timeout so AFK games resolve into `scoring`.
-- **Host-only commands**: Gate `startGame` and `restoreGame` on verified host identity (`NOT_HOST` otherwise).
-
-### 3. Zero-Data & Deployment
-- Never add outbound IP geolocation HTTP calls or expose raw IPs / exact cities in `/rooms`.
-- Keep test-only packages in `dev_dependencies` (root `Dockerfile` AOT-compiles `server/bin/server.dart`).
+### 3. Changing a guard or limit
+Change the constant, the matching row in [security-checklist.md](./references/security-checklist.md), and the test that covers it, all in one change.
 
 ## Validation
 
-```bash
-cd server && dart analyze --fatal-infos && dart test --reporter=expanded
-```
-
-When touching `Dockerfile` or `server/pubspec.yaml`:
-
-```bash
-docker build -t gohackme-server .
-```
+Run `bash .agent/skills/monorepo-quality-gate/scripts/verify_all.sh --package server`. When you touch `Dockerfile`, `.dockerignore` or `server/pubspec.yaml`, also run `docker build -t gohackme-server .` from the repo root.

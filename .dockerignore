@@ -1,0 +1,12 @@
+# Build context is the repo root; only packages/go_engine/ and server/ are needed.
+.git
+.github
+.agent
+app
+build
+docs
+scripts
+visual_concepts
+**/.dart_tool
+**/build
+*.md

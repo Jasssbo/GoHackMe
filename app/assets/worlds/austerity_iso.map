@@ -1,0 +1,62 @@
+{
+  "id": "austerity_iso",
+  "winPath": "C:\\Program Files\\GoHackMe\\worlds\\austerity_iso.map",
+  "title": "AUSTERITY.ISO",
+  "worldStyle": "iso",
+  "camera": {
+    "yaw": 0.7853981633974483,
+    "pitch": 0.6154797086703873,
+    "zoom": 0.88,
+    "ortho": true
+  },
+  "sky": {
+    "top": "#000000",
+    "mid": "#000000",
+    "bot": "#000000",
+    "street": "#000000"
+  },
+  "plaza": {
+    "top": "#FFFFFF",
+    "alt": "#FFFFFF",
+    "sideA": "#101010",
+    "sideB": "#222222",
+    "edge": "#B8B8B8",
+    "basin": "#000000",
+    "accent": "#FF2020"
+  },
+  "stones": {
+    "p1": {
+      "base": "#000000",
+      "bandLo": "#000000",
+      "bandMid": "#141414",
+      "bandHi": "#2A2A2A",
+      "capFill": "#FFFFFF",
+      "rimColor": "#FFFFFF"
+    },
+    "p2": {
+      "base": "#FF2020",
+      "bandLo": "#880000",
+      "bandMid": "#E61818",
+      "bandHi": "#FF6666",
+      "capFill": "#FFFFFF",
+      "rimColor": "#000000"
+    },
+    "p3": {
+      "base": "#8B38FF",
+      "bandLo": "#421088",
+      "bandMid": "#7A26E6",
+      "bandHi": "#B880FF",
+      "capFill": "#FFFFFF",
+      "rimColor": "#000000"
+    },
+    "p4": {
+      "base": "#00D8FF",
+      "bandLo": "#005C7A",
+      "bandMid": "#00C4EB",
+      "bandHi": "#80EEFF",
+      "capFill": "#FFFFFF",
+      "rimColor": "#000000"
+    }
+  },
+  "buildings": []
+}

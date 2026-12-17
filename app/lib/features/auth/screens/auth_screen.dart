@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,6 +12,7 @@ import '../../../services/audio_service.dart';
 import '../../../services/name_history_service.dart';
 import '../providers/auth_provider.dart';
 import '../utils/display_name_validator.dart';
+import '../widgets/privacy_link_button.dart';
 
 // ── Boot phase state machine ─────────────────────────────────────────────────
 
@@ -40,7 +43,10 @@ enum _BootPhase {
 ///   5. User enters name → sequential connect beeps synced to log lines (3-*)
 ///   6. Navigate to lobby → greetings play (4, in LobbyScreen)
 class AuthScreen extends ConsumerStatefulWidget {
-  const AuthScreen({super.key});
+  /// Optional deterministic RNG (used in tests for name selection).
+  final Random? random;
+
+  const AuthScreen({super.key, this.random});
 
   @override
   ConsumerState<AuthScreen> createState() => _AuthScreenState();
@@ -49,6 +55,7 @@ class AuthScreen extends ConsumerStatefulWidget {
 class _AuthScreenState extends ConsumerState<AuthScreen>
     with TickerProviderStateMixin {
   final _ctrl = TextEditingController();
+  final _skipFocusNode = FocusNode();
   late final AnimationController _cursorCtrl;
   bool _cursorOn = true;
 
@@ -128,17 +135,41 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
   ];
   int _connectionStep = 0;
 
-  // ── Input ──────────────────────────────────────────────────────────────────
+  // ── Input & skip state ───────────────────────────────────────────────────
   bool _inputReady = false;
   String? _warningMsg;
   // Tracks the previous text value so we can detect backspace / delete.
   String _prevText = '';
+
+  List<String> _usedNames = const [];
+  bool _historyLoading = true;
+  late final Future<void> _historyFuture;
+  bool _skipped = false;
+  bool _skipInProgress = false;
+  final List<Timer> _bootTimers = [];
+  final List<Completer<bool>> _bootDelayCompleters = [];
+
+  static final _modifierKeys = <LogicalKeyboardKey>{
+    LogicalKeyboardKey.shiftLeft,
+    LogicalKeyboardKey.shiftRight,
+    LogicalKeyboardKey.controlLeft,
+    LogicalKeyboardKey.controlRight,
+    LogicalKeyboardKey.altLeft,
+    LogicalKeyboardKey.altRight,
+    LogicalKeyboardKey.metaLeft,
+    LogicalKeyboardKey.metaRight,
+    LogicalKeyboardKey.capsLock,
+  };
+
+  bool get _canSkipIntro => _usedNames.isNotEmpty;
+  bool get _isNameInputActive => _phase == _BootPhase.question && _inputReady;
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
   @override
   void initState() {
     super.initState();
+    ref.read(audioServiceProvider).beginBootSequence();
     _cursorCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 560),
@@ -153,16 +184,18 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
         }
       })
       ..forward();
-    _loadHistory();
+    _historyFuture = _loadHistory();
     // Delay until the first frame is painted so that playBootingSound (1-2)
     // fires exactly when the screen becomes visible on the device.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _runBoot();
+      if (mounted && !_skipped) _runBoot();
     });
   }
 
   @override
   void dispose() {
+    _cancelBootTimers();
+    _skipFocusNode.dispose();
     _ctrl.dispose();
     _cursorCtrl.dispose();
     super.dispose();
@@ -170,42 +203,129 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
   // ── Sequencing ─────────────────────────────────────────────────────────────
 
+  Future<bool> _bootDelay(Duration d) {
+    if (!mounted || _skipped) return Future.value(false);
+    final completer = Completer<bool>();
+    _bootDelayCompleters.add(completer);
+    late final Timer timer;
+    timer = Timer(d, () {
+      _bootTimers.remove(timer);
+      _bootDelayCompleters.remove(completer);
+      if (!completer.isCompleted) {
+        completer.complete(mounted && !_skipped);
+      }
+    });
+    _bootTimers.add(timer);
+    return completer.future;
+  }
+
+  void _cancelBootTimers() {
+    for (final t in List<Timer>.from(_bootTimers)) {
+      t.cancel();
+    }
+    _bootTimers.clear();
+    for (final c in List<Completer<bool>>.from(_bootDelayCompleters)) {
+      if (!c.isCompleted) c.complete(false);
+    }
+    _bootDelayCompleters.clear();
+  }
+
   Future<void> _loadHistory() async {
-    final names = await NameHistoryService.getNames();
-    if (!mounted || names.isEmpty) return;
-    final shuffled = List<String>.from(names)..shuffle(Random());
-    _guessNames = shuffled.take(1).toList();
+    try {
+      final names = await NameHistoryService.getNames();
+      if (!mounted) return;
+      final shuffled = List<String>.from(names)
+        ..shuffle(widget.random ?? Random());
+      setState(() {
+        _usedNames = names;
+        _historyLoading = false;
+        _guessNames = shuffled.take(1).toList();
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _historyLoading = false);
+      }
+    }
+  }
+
+  void _onPointerDownSkip() {
+    if (_isNameInputActive || _skipped || _skipInProgress) return;
+    if (_canSkipIntro || _historyLoading) {
+      unawaited(_attemptSkip());
+    }
+  }
+
+  KeyEventResult _handleSkipKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent || _isNameInputActive || _skipped) {
+      return KeyEventResult.ignored;
+    }
+    if (_modifierKeys.contains(event.logicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    if (_canSkipIntro || _historyLoading) {
+      unawaited(_attemptSkip());
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  Future<void> _attemptSkip() async {
+    if (_skipped || _skipInProgress || _isNameInputActive) return;
+    _skipInProgress = true;
+    try {
+      if (_historyLoading) {
+        await _historyFuture;
+      }
+      if (!mounted || _skipped || _isNameInputActive) return;
+      if (_usedNames.isEmpty) return;
+
+      _skipped = true;
+      _cancelBootTimers();
+
+      await ref.read(audioServiceProvider).stopBootSequenceAudio();
+      if (!mounted) return;
+
+      if (_phase != _BootPhase.connecting) {
+        final pickedName =
+            NameHistoryService.pickRandomName(_usedNames, widget.random);
+        await ref.read(authProvider.notifier).setDisplayName(pickedName);
+      }
+      if (mounted) {
+        context.go(Routes.lobby);
+      }
+    } finally {
+      _skipInProgress = false;
+    }
   }
 
   /// The full boot sequence runs as a single async chain so every `await`
   /// keeps strict ordering while never blocking the UI thread.
   Future<void> _runBoot() async {
+    if (!mounted || _skipped) return;
     final audio = ref.read(audioServiceProvider);
 
     // ── 1-2: Screen just became visible (called via addPostFrameCallback) ─
-    audio.playBootingSound();
+    unawaited(audio.playBootingSound());
 
     // Pre-delay: let the booting sound breathe before any text appears.
-    await Future<void>.delayed(
-      const Duration(milliseconds: _kKernelPreDelayMs),
-    );
-    if (!mounted) return;
+    if (!await _bootDelay(const Duration(milliseconds: _kKernelPreDelayMs))) {
+      return;
+    }
 
     // ── 1-3: Kernel log beeps start simultaneously with the first line ────
-    audio.playKernelLogSound();
+    unawaited(audio.playKernelLogSound());
     setState(() => _kernelStep = 1);
 
     for (int i = 1; i < _kernelLines.length; i++) {
-      await Future<void>.delayed(
-        const Duration(milliseconds: _kKernelLineMs),
-      );
-      if (!mounted) return;
+      if (!await _bootDelay(const Duration(milliseconds: _kKernelLineMs))) {
+        return;
+      }
       setState(() => _kernelStep = i + 1);
     }
 
     // ── 1-4: "logging" voice — AWAITED (wipe on return) ───────────────────
     await audio.playLoggingVoiceAndAwait();
-    if (!mounted) return;
+    if (!mounted || _skipped) return;
 
     // Clear kernel lines; switch to user-profile phase.
     setState(() {
@@ -214,76 +334,66 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
     });
 
     // ── 1-5: User profile beeps start simultaneously with the first line ──
-    audio.playUserLogSound();
+    unawaited(audio.playUserLogSound());
     setState(() => _userStep = 1);
 
     for (int i = 1; i < _userLines.length; i++) {
-      await Future<void>.delayed(
-        const Duration(milliseconds: _kUserLineMs),
-      );
-      if (!mounted) return;
+      if (!await _bootDelay(const Duration(milliseconds: _kUserLineMs))) {
+        return;
+      }
       setState(() => _userStep = i + 1);
     }
 
     // Brief pause before "who are you?" appears.
-    await Future<void>.delayed(const Duration(milliseconds: 650));
-    if (!mounted) return;
+    if (!await _bootDelay(const Duration(milliseconds: 650))) return;
 
     setState(() => _phase = _BootPhase.question);
-    _typeGuesses();
+    unawaited(_typeGuesses());
   }
 
   // ── Question phase helpers ─────────────────────────────────────────────────
 
-  void _typeGuesses() {
+  Future<void> _typeGuesses() async {
+    if (!mounted || _skipped) return;
     if (_guessNames.isEmpty) {
-      _typeQuestion();
+      await _typeQuestion();
       return;
     }
     // 2: voice fires at the very first "are you X?" moment — before guess typing starts.
-    ref.read(audioServiceProvider).playWhoAreYouVoice();
-    _typeNextGuess(0);
+    unawaited(ref.read(audioServiceProvider).playWhoAreYouVoice());
+    await _typeNextGuess(0);
   }
 
-  void _typeNextGuess(int idx) {
+  Future<void> _typeNextGuess(int idx) async {
+    if (!mounted || _skipped) return;
     if (idx >= _guessNames.length) {
-      Future<void>.delayed(const Duration(milliseconds: 280), () {
-        if (mounted) _typeQuestion();
-      });
+      if (!await _bootDelay(const Duration(milliseconds: 280))) return;
+      await _typeQuestion();
       return;
     }
     final text = 'are you ${_guessNames[idx]}?';
     setState(() => _guessStep = idx + 1);
     for (int i = 1; i <= text.length; i++) {
-      Future.delayed(Duration(milliseconds: i * 55), () {
-        if (!mounted) return;
-        setState(() => _guessChars[idx] = i);
-        if (i == text.length) {
-          Future<void>.delayed(const Duration(milliseconds: 380), () {
-            if (mounted) _typeNextGuess(idx + 1);
-          });
-        }
-      });
+      if (!await _bootDelay(const Duration(milliseconds: 55))) return;
+      setState(() => _guessChars[idx] = i);
     }
+    if (!await _bootDelay(const Duration(milliseconds: 380))) return;
+    await _typeNextGuess(idx + 1);
   }
 
-  void _typeQuestion() {
+  Future<void> _typeQuestion() async {
+    if (!mounted || _skipped) return;
     // 2: voice fires here only when there were no guess lines.
     // If guesses existed it already fired at the start of _typeGuesses().
     if (_guessNames.isEmpty) {
-      ref.read(audioServiceProvider).playWhoAreYouVoice();
+      unawaited(ref.read(audioServiceProvider).playWhoAreYouVoice());
     }
     for (int i = 1; i <= _question.length; i++) {
-      Future.delayed(Duration(milliseconds: i * 60), () {
-        if (!mounted) return;
-        setState(() => _questionChars = i);
-        if (i == _question.length) {
-          Future<void>.delayed(const Duration(milliseconds: 420), () {
-            if (mounted) setState(() => _inputReady = true);
-          });
-        }
-      });
+      if (!await _bootDelay(const Duration(milliseconds: 60))) return;
+      setState(() => _questionChars = i);
     }
+    if (!await _bootDelay(const Duration(milliseconds: 420))) return;
+    setState(() => _inputReady = true);
   }
 
   // ── Input handling ─────────────────────────────────────────────────────────
@@ -318,27 +428,40 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
       _phase = _BootPhase.connecting;
       _connectionStep = 0;
     });
+    _skipFocusNode.requestFocus();
 
     await ref.read(authProvider.notifier).setDisplayName(name);
+    if (!mounted || _skipped) return;
 
     final audio = ref.read(audioServiceProvider);
     final beepCount = audio.connectBeepCount;
 
     for (int i = 0; i < beepCount; i++) {
-      if (!mounted) return;
+      if (!mounted || _skipped) return;
       setState(() => _connectionStep = i + 1);
       // Await each beep so the next line only appears when the previous ends.
       await audio.playConnectBeep(i);
     }
 
-    if (mounted) context.go(Routes.lobby);
+    if (mounted && !_skipped) context.go(Routes.lobby);
   }
 
   // ── Build ──────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return Focus(
+      focusNode: _skipFocusNode,
+      autofocus: true,
+      onKeyEvent: _handleSkipKeyEvent,
+      // The privacy link sits in a Stack layer ABOVE the skip Listener, so
+      // tapping it opens the policy without also skipping the boot intro.
+      child: Stack(
+        children: [
+          Positioned.fill(child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: (_) => _onPointerDownSkip(),
+        child: Scaffold(
       backgroundColor: CyberpunkColors.background,
       body: SafeArea(
         child: Padding(
@@ -599,17 +722,36 @@ class _AuthScreenState extends ConsumerState<AuthScreen>
 
               const Spacer(),
 
+              if (_canSkipIntro && !_isNameInputActive && !_skipped) ...[
+                _SystemLabel('[TAP OR PRESS KEY TO SKIP]'),
+                const SizedBox(height: 8),
+              ],
+
               // ── Footer ──────────────────────────────────────────────────
               Row(
                 children: [
                   _SystemLabel('PROTOCOL_7  ·  THE WIRED'),
                   const Spacer(),
-                  _SystemLabel('v0.5.3-β'),
+                  _SystemLabel('v0.6.0-β'),
                 ],
               ),
             ],
           ),
         ),
+      ),
+        ),
+      )),
+          Positioned(
+            top: 0,
+            right: 0,
+            child: SafeArea(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 320),
+                child: const PrivacyLinkButton(),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

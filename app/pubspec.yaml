@@ -2,9 +2,9 @@ name: gohackme
 description: >-
   GoHackMe – a cyberpunk/hacking-themed online multiplayer Go variant for
   mobile and desktop. Place stones, gain subnets, launch attacks.
-version: 0.5.3+4
+version: 0.6.0
 publish_to: none
-license: MIT
+license: AGPL-3.0-or-later
 
 environment:
   sdk: ^3.5.0
@@ -38,24 +38,44 @@ dependencies:
   # Shared game logic
   go_engine:
     path: ../packages/go_engine
+  url_launcher: ^6.3.3
 
 flutter:
   uses-material-design: true
+  shaders:
+    - assets/shaders/retro_pixel_dither.frag
+    - assets/shaders/menger_goban.frag
   assets:
-    - assets/shaders/
-    - assets/fonts/
-    - assets/images/
+    # Font binaries are bundled via `fonts:` below; only license texts here
+    # (read by LicenseRegistry in main.dart).
+    - assets/fonts/OFL.txt
+    - assets/fonts/windowsxplike-a/license.txt
+    - assets/fonts/windows-xp-title-window/license.txt
+    # Loaded at runtime by the Linux GTK runner (linux/runner/my_application.cc).
+    - assets/images/app_icon_256.png
+    - assets/worlds/
     - assets/audio/
     - assets/audio/boot-sequence/
     - assets/audio/boot-sequence/typing-name/
 
   # Declaring fonts here causes `google_fonts` to serve them from local assets
   # instead of downloading from Google's CDN (required for privacy compliance
-  # and offline use). License: Apache 2.0 – attribution in app's About screen.
+  # and offline use). Licences: SIL OFL 1.1 (ShareTechMono, XpTitle), CC BY-SA 3.0 (XpSans);
+  # credited in NAVI `credits` and README → Credits.
   fonts:
     - family: ShareTechMono
       fonts:
         - asset: assets/fonts/ShareTechMono-Regular.ttf
+    - family: XpSans
+      fonts:
+        - asset: assets/fonts/windowsxplike-a/windowsxplike-a.otf
+        - asset: assets/fonts/windowsxplike-a/windowsxplike-a.otf
+          weight: 700
+    - family: XpTitle
+      fonts:
+        - asset: assets/fonts/windows-xp-title-window/windows-xp-title-window.otf
+        - asset: assets/fonts/windows-xp-title-window/windows-xp-title-window.otf
+          weight: 700
 
 dev_dependencies:
   flutter_test:

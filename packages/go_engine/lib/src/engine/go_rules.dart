@@ -2,6 +2,10 @@ import '../models/board.dart';
 import '../models/position.dart';
 import '../models/stone_color.dart';
 
+/// Outcome of [GoRules.tryPlace]: either an [error] code, or the resulting
+/// [board] (after captures) and the [captured] positions.
+typedef PlacementResult = ({String? error, Board board, Set<Position> captured});
+
 /// Pure-function Go rule implementation.
 ///
 /// All methods are static and side-effect free.  The board passed in is
@@ -28,6 +32,17 @@ class GoRules {
       }
     }
     return visited;
+  }
+
+  /// True when at least one stone in [group] touches an empty intersection.
+  /// Exits on the first liberty found (cheaper than [libertiesOf]).
+  static bool hasLiberty(Board board, Set<Position> group) {
+    for (final pos in group) {
+      for (final neighbor in board.neighborsOf(pos)) {
+        if (board.at(neighbor) == null) return true;
+      }
+    }
+    return false;
   }
 
   /// Returns the set of empty intersections adjacent to any stone in [group].
@@ -84,34 +99,51 @@ class GoRules {
   /// is negligible for typical game lengths (a few hundred moves at most).
   ///
   /// Returns `null` when the move is legal; returns an error string otherwise.
+  /// Use [tryPlace] when the resulting board is also needed.
   static String? validatePlacement(
     Board board,
     Position pos,
     StoneColor color,
-    List<int> boardHashes,
+    Iterable<int> boardHashes,
+  ) =>
+      tryPlace(board, pos, color, boardHashes).error;
+
+  /// Validates and applies a placement in a single pass (one capture scan,
+  /// one liberty check), so callers never run the BFS twice per move.
+  ///
+  /// On failure [PlacementResult.error] is set and [PlacementResult.board] is
+  /// the unchanged input board.
+  static PlacementResult tryPlace(
+    Board board,
+    Position pos,
+    StoneColor color,
+    Iterable<int> boardHashes,
   ) {
-    if (!board.isInBounds(pos)) return 'OUT_OF_BOUNDS';
-    if (board.at(pos) != null) return 'INTERSECTION_OCCUPIED';
+    String? reject() {
+      if (board.isHole(pos)) return 'INTERSECTION_BLOCKED';
+      if (!board.isInBounds(pos)) return 'OUT_OF_BOUNDS';
+      if (board.at(pos) != null) return 'INTERSECTION_OCCUPIED';
+      return null;
+    }
 
-    // Tentatively place the stone
-    final boardWithStone = board.place(pos, color);
+    final early = reject();
+    if (early != null) return (error: early, board: board, captured: const {});
 
-    // Apply captures that the placement would trigger
-    final (boardAfterCaptures, _) =
-        applyCapturesAfterPlacement(boardWithStone, pos, color);
+    final (after, captured) = applyPlacement(board, pos, color);
 
-    // Suicide check: the placed group must have at least one liberty after
-    // all captures have been resolved.
-    final placedGroup = findGroup(boardAfterCaptures, pos);
-    if (libertiesOf(boardAfterCaptures, placedGroup).isEmpty) {
-      return 'SUICIDE_NOT_ALLOWED';
+    // Suicide check. Any capture empties a point orthogonally adjacent to the
+    // new stone, so the placed group can only be liberty-less when nothing
+    // was captured.
+    if (captured.isEmpty && !hasLiberty(after, findGroup(after, pos))) {
+      return (error: 'SUICIDE_NOT_ALLOWED', board: board, captured: const {});
     }
 
     // Superko check: the resulting board must not match any previous state.
-    final resultHash = boardAfterCaptures.zobristHash;
-    if (boardHashes.contains(resultHash)) return 'KO_VIOLATION';
+    if (boardHashes.contains(after.zobristHash)) {
+      return (error: 'KO_VIOLATION', board: board, captured: const {});
+    }
 
-    return null; // ✔ legal
+    return (error: null, board: after, captured: captured); // ✔ legal
   }
 
   // ── Convenience: apply a legal placement ─────────────────────────────────

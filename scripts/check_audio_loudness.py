@@ -500,7 +500,7 @@ def build_normalization_filter(result: AuditResult) -> tuple[str, str]:
         and m.duration_sec >= 3.0
         and result.metric_mode == "LUFS"
     ):
-        tp_target = min(-1.0, result.max_true_peak_dbtp - (0.5 if is_lossy else 0.2))
+        tp_target = max(-9.0, min(-1.0, result.max_true_peak_dbtp - (0.5 if is_lossy else 0.2)))
         af = (
             f"loudnorm=I={result.target_loudness:.1f}:"
             f"TP={tp_target:.1f}:LRA=7:linear=true"

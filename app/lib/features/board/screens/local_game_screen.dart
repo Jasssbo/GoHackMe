@@ -2,13 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_engine/go_engine.dart';
 
+import '../../../core/localization/app_localizations.dart';
 import '../../../core/theme/cyberpunk_colors.dart';
 import '../../../core/theme/ui_scale.dart';
 import '../../../core/widgets/glitch_overlay.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../providers/local_game_provider.dart';
 import '../../../services/saved_game_service.dart';
+import '../widgets/game_end_stinger.dart';
 import '../widgets/game_layout.dart';
+import '../widgets/layout/terminal_log_severity.dart';
 
 // ── LocalGameScreen ───────────────────────────────────────────────────────
 
@@ -19,6 +22,7 @@ import '../widgets/game_layout.dart';
 class LocalGameScreen extends ConsumerStatefulWidget {
   final int boardSize;
   final BotDifficulty difficulty;
+
   /// Number of bot opponents: 1 (1v1) or 3 (1v3).
   final int botCount;
 
@@ -70,13 +74,16 @@ class _LocalGameScreenState extends ConsumerState<LocalGameScreen> {
         burstSignal: _attackGlitch,
         child: gameState == null
             ? const _InitScreen()
-            : gameState.phase == GamePhase.finished ||
-                    gameState.phase == GamePhase.scoring
-                ? Consumer(
-                    builder: (_, ref, __) => _GameOverScreen(
-                      state: gameState,
-                      logLines: ref.watch(localGameLogProvider),
-                      onRestart: () => _restart(context),
+            : gameState.phase == GamePhase.scoring
+                ? GameEndStinger(
+                    state: gameState,
+                    localPlayerId: notifier.humanId,
+                    child: Consumer(
+                      builder: (_, ref, __) => _GameOverScreen(
+                        state: gameState,
+                        logLines: ref.watch(localGameLogProvider),
+                        onRestart: () => _restart(context),
+                      ),
                     ),
                   )
                 : GameLayout(
@@ -91,7 +98,8 @@ class _LocalGameScreenState extends ConsumerState<LocalGameScreen> {
                       Navigator.of(context).pop();
                     },
                     onPass: () => notifier.pass(),
-                    onSave: () => _saveGame(context, gameState, notifier.humanId),
+                    onSave: () =>
+                        _saveGame(context, gameState, notifier.humanId),
                     onPlace: (pos) {
                       // Only accept input when it's the human's placement turn
                       if (gameState.currentPlayerId != notifier.humanId) {
@@ -128,7 +136,8 @@ class _LocalGameScreenState extends ConsumerState<LocalGameScreen> {
     await SavedGameService.save(
       state: state,
       saverPlayerIndex: playerIdx >= 0 ? playerIdx : 0,
-      label: 'SOLO · ${state.board.size}x${state.board.size} · T${state.turnNumber}',
+      label:
+          'SOLO · ${state.board.size}x${state.board.size} · T${state.turnNumber}',
     );
     if (!mounted || !context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -243,13 +252,15 @@ class _GameOverScreen extends StatelessWidget {
               const SizedBox(height: 24),
 
               // Terminal log snippet (last 8 lines)
-              const Text(
-                '// LOGS',
-                style: TextStyle(
-                  color: CyberpunkColors.cyanDim,
-                  fontSize: 9,
-                  letterSpacing: 2,
-                  fontFamily: 'monospace',
+              Consumer(
+                builder: (_, ref, __) => Text(
+                  AppStrings.tr(ref.watch(localeProvider), 'logs'),
+                  style: const TextStyle(
+                    color: CyberpunkColors.cyanDim,
+                    fontSize: 9,
+                    letterSpacing: 2,
+                    fontFamily: 'monospace',
+                  ),
                 ),
               ),
               const SizedBox(height: 4),
@@ -265,7 +276,11 @@ class _GameOverScreen extends StatelessWidget {
                         (l) => Text(
                           l,
                           style: TextStyle(
-                            color: CyberpunkColors.green.withValues(alpha: 0.75),
+                            color: terminalLogColor(
+                              l,
+                              normalColor:
+                                  CyberpunkColors.green.withValues(alpha: 0.75),
+                            ),
                             fontSize: 8.5,
                             fontFamily: 'monospace',
                             height: 1.5,
